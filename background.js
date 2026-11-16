@@ -2,6 +2,23 @@ if (typeof importScripts === "function") {
   try { importScripts('default_data.js'); } catch(e) {}
 }
 
+// Firefox/LibreWolf exposes promises via `browser`; `chrome` callbacks have no return value.
+const IS_FF = typeof browser !== "undefined" && browser.runtime &&
+  String(browser.runtime.getURL("")).indexOf("moz-extension://") === 0;
+const HAS_EXT = typeof chrome !== "undefined" || typeof browser !== "undefined";
+const extApi = IS_FF ? browser : (typeof chrome !== "undefined" ? chrome : (typeof browser !== "undefined" ? browser : null));
+const storageGet = (k) => IS_FF ? browser.storage.local.get(k) : chrome.storage.local.get(k);
+const storageSet = (o) => IS_FF ? browser.storage.local.set(o) : chrome.storage.local.set(o);
+const sendRuntimeMessage = (m, cb) => {
+  try {
+    if (IS_FF) {
+      browser.runtime.sendMessage(m).then((r) => { if (cb) cb(r); }).catch(() => { if (cb) cb(null); });
+    } else {
+      chrome.runtime.sendMessage(m, cb);
+    }
+  } catch(e) { if (cb) cb(null); }
+};
+
 function safeEncodeB64Utf8(str) {
   if (!str || typeof str !== "string") return "";
   try {
@@ -35,21 +52,15 @@ function cleanDomainForPac(d) {
 
 function generatePacScript(cfg) {
   const proxyHost = cfg.proxyHost || "127.0.0.1";
-  const proxyPort = cfg.proxyPort || 10818;
-  const httpPort = cfg.httpPort || 10819;
+  const proxyPort = cfg.proxyPort || 55551;
+  const httpPort = cfg.httpPort || 55552;
   const mode = cfg.mode || "smart";
-  const coreMode = cfg.coreMode || "auto";
   const youtubeDirect = cfg.youtubeDirect !== false;
   const localBypass = cfg.localBypass !== false;
   const proxyDomains = cfg.proxyDomains || [];
   const bypassDomains = cfg.bypassDomains || [];
 
-  let proxyDirective = `SOCKS5 ${proxyHost}:${proxyPort}; SOCKS ${proxyHost}:${proxyPort}; SOCKS5 127.0.0.1:10808; SOCKS 127.0.0.1:10808; SOCKS5 127.0.0.1:2080; SOCKS5 127.0.0.1:7890; PROXY ${proxyHost}:${httpPort}; PROXY 127.0.0.1:10809; DIRECT`;
-  if (coreMode === "west") {
-    proxyDirective = `SOCKS5 ${proxyHost}:${proxyPort}; SOCKS ${proxyHost}:${proxyPort}; PROXY ${proxyHost}:${httpPort}; DIRECT`;
-  } else if (coreMode === "external") {
-    proxyDirective = `SOCKS5 127.0.0.1:10808; SOCKS 127.0.0.1:10808; PROXY 127.0.0.1:10809; DIRECT`;
-  }
+  const proxyDirective = `SOCKS5 ${proxyHost}:${proxyPort}; SOCKS ${proxyHost}:${proxyPort}; PROXY ${proxyHost}:${httpPort}; DIRECT`;
 
   const ytDomains = [
     "youtube.com",
@@ -100,8 +111,8 @@ function generatePacScript(cfg) {
 
   // Custom per-domain server routing (evaluated first so specific domains take precedence over general bypasses)
   var dRoutes = cfg.domainRoutes || {};
-  var usPort = cfg.usProxyPort || 10820;
-  var usHttpPort = cfg.usHttpPort || 10821;
+  var usPort = cfg.usProxyPort || 55553;
+  var usHttpPort = cfg.usHttpPort || 55554;
   var usDirective = "SOCKS5 127.0.0.1:" + usPort + "; SOCKS 127.0.0.1:" + usPort + "; PROXY 127.0.0.1:" + usHttpPort + "; " + proxyDirective;
   var routeEntries = [];
   var seenDoms = new Set();
@@ -172,25 +183,28 @@ function generatePacScript(cfg) {
 }
 
 function updateBadge(cfg) {
-  if (!chrome.action) return;
+  const badgeApi = extApi.action; if (!badgeApi) return;
   if (!cfg.enabled || cfg.mode === "direct") {
-    chrome.action.setBadgeText({ text: "OFF" });
-    chrome.action.setBadgeBackgroundColor({ color: "#64748b" });
+    badgeApi.setBadgeText({ text: "OFF" });
+    badgeApi.setBadgeBackgroundColor({ color: "#64748b" });
   } else if (cfg.mode === "all") {
-    chrome.action.setBadgeText({ text: "ALL" });
-    chrome.action.setBadgeBackgroundColor({ color: "#3b82f6" });
+    badgeApi.setBadgeText({ text: "ALL" });
+    badgeApi.setBadgeBackgroundColor({ color: "#3b82f6" });
   } else {
-    chrome.action.setBadgeText({ text: "PAC" });
-    chrome.action.setBadgeBackgroundColor({ color: "#10b981" });
+    badgeApi.setBadgeText({ text: "PAC" });
+    badgeApi.setBadgeBackgroundColor({ color: "#10b981" });
   }
 }
 
 let isApplyingProxy = false;
+// STRICT: browser-only. Never touch OS-level proxy (WinHTTP/registry) or TUN adapters.
+// Chrome/Firefox proxy API with scope "regular" affects this browser profile only.
+const BROWSER_ONLY_SCOPE = "regular";
 async function applyProxySettings() {
   if (isApplyingProxy) return;
   isApplyingProxy = true;
   try {
-    const data = await chrome.storage.local.get("config");
+    const data = await storageGet("config");
     let cfg = data.config ? { ...DEFAULT_CONFIG, ...data.config } : DEFAULT_CONFIG;
 
     if (typeof DEFAULT_CONFIG !== "undefined" && DEFAULT_CONFIG.proxyDomains) {
@@ -205,7 +219,7 @@ async function applyProxySettings() {
       }
       if (updated) {
         cfg.proxyDomains = Array.from(currentList);
-        await chrome.storage.local.set({ config: cfg });
+        await storageSet({ config: cfg });
       }
     }
 
@@ -220,48 +234,53 @@ async function applyProxySettings() {
           console.error("West VPN: failed to disable Firefox proxy:", e);
         }
       } else {
-        const b64Pac = safeEncodeB64Utf8(pacCode);
+        const pacUrl = "http://127.0.0.1:10850/pac.js";
         try {
           await browser.proxy.settings.set({
             value: {
               proxyType: "autoConfig",
-              autoConfigUrl: "data:application/x-ns-proxy-autoconfig;base64," + b64Pac
+              autoConfigUrl: pacUrl
             }
           });
         } catch(e) {
           console.error("West VPN: failed to set Firefox autoConfig:", e);
         }
       }
+      syncPacToBackend(pacCode);
+      if (cfg.domainRoutes) {
+        syncDomainRoutesToBackend(cfg.domainRoutes);
+      }
       updateBadge(cfg);
     } else {
-      if (!chrome.proxy || !chrome.proxy.settings) {
+      if (!extApi.proxy || !extApi.proxy.settings) {
         updateBadge(cfg);
         return;
       }
       if (!cfg.enabled) {
-        chrome.proxy.settings.clear({ scope: "regular" }, () => {
+        extApi.proxy.settings.clear({ scope: BROWSER_ONLY_SCOPE }, () => {
           if (chrome.runtime.lastError) console.warn("Chrome proxy clear warning:", chrome.runtime.lastError.message);
           updateBadge(cfg);
         });
         return;
       }
       if (cfg.mode === "direct") {
-        chrome.proxy.settings.set({ value: { mode: "direct" }, scope: "regular" }, () => {
+        extApi.proxy.settings.set({ value: { mode: "direct" }, scope: BROWSER_ONLY_SCOPE }, () => {
           if (chrome.runtime.lastError) console.warn("Chrome proxy set direct warning:", chrome.runtime.lastError.message);
           updateBadge(cfg);
         });
         return;
       }
-      chrome.proxy.settings.set({
+      extApi.proxy.settings.set({
         value: {
           mode: "pac_script",
           pacScript: { data: pacCode }
         },
-        scope: "regular"
+        scope: BROWSER_ONLY_SCOPE
       }, () => {
         if (chrome.runtime.lastError) console.warn("Chrome proxy set pac warning:", chrome.runtime.lastError.message);
         updateBadge(cfg);
       });
+      syncPacToBackend(pacCode);
       if (cfg.domainRoutes) {
         syncDomainRoutesToBackend(cfg.domainRoutes);
       }
@@ -274,10 +293,10 @@ async function applyProxySettings() {
 }
 
 async function setupSubscriptionRule(urlStr) {
-  if (!chrome.declarativeNetRequest || !urlStr || !urlStr.startsWith("http")) return;
+  if (!extApi.declarativeNetRequest || !urlStr || !urlStr.startsWith("http")) return;
   try {
     const domain = new URL(urlStr).hostname;
-    await chrome.declarativeNetRequest.updateDynamicRules({
+    await extApi.declarativeNetRequest.updateDynamicRules({
       removeRuleIds: [1001],
       addRules: [{
         id: 1001,
@@ -317,6 +336,17 @@ async function syncDomainRoutesToBackend(domainRoutes) {
   } catch(e) {}
 }
 
+async function syncPacToBackend(pacScript) {
+  if (!pacScript) return;
+  try {
+    await fetch("http://127.0.0.1:10850/set_pac", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pac: pacScript })
+    });
+  } catch(e) {}
+}
+
 let serviceOnline = false;
 let serviceReconnecting = false;
 
@@ -327,29 +357,8 @@ async function checkServiceHealthAndSync() {
       const data = await res.json();
       serviceOnline = !!data.online;
       serviceReconnecting = false;
-
-      // Auto-failover detection: if backend watchdog auto-switched to a new server
-      if (data.activeServer && data.activeServer.id) {
-        const stored = await chrome.storage.local.get("config");
-        const cfg = stored.config || DEFAULT_CONFIG;
-        if (!cfg.activeServer || cfg.activeServer.id !== data.activeServer.id) {
-          console.log("West VPN: Auto-failover detected, updating active server to:", data.activeServer.name);
-          cfg.activeServerId = data.activeServer.id;
-          cfg.activeServer = data.activeServer;
-          await chrome.storage.local.set({ config: cfg });
-          await applyProxySettings();
-
-          try {
-            chrome.runtime.sendMessage({
-              type: "SERVER_CHANGED",
-              server: data.activeServer,
-              failoverEvent: data.failoverEvent
-            }, () => {
-              if (chrome.runtime.lastError) {}
-            });
-          } catch(e) {}
-        }
-      }
+      // No auto-sync of activeServer: the user's choice is authoritative.
+      // (Auto-failover was removed from the backend; nothing should overwrite it here.)
     } else {
       serviceOnline = false;
       serviceReconnecting = true;
@@ -362,10 +371,10 @@ async function checkServiceHealthAndSync() {
 
 setInterval(checkServiceHealthAndSync, 10000);
 
-if (typeof chrome !== "undefined" && chrome.alarms) {
+if (extApi && extApi.alarms) {
   try {
-    chrome.alarms.create("west_service_sync", { periodInMinutes: 0.25 });
-    chrome.alarms.onAlarm.addListener((alarm) => {
+    extApi.alarms.create("west_service_sync", { periodInMinutes: 0.25 });
+    extApi.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === "west_service_sync") {
         checkServiceHealthAndSync();
       }
@@ -373,11 +382,11 @@ if (typeof chrome !== "undefined" && chrome.alarms) {
   } catch(e) {}
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
-  const existing = await chrome.storage.local.get("config");
+if (typeof chrome !== "undefined" && chrome.runtime) chrome.runtime.onInstalled.addListener(async () => {
+  const existing = await storageGet("config");
   let cfg = DEFAULT_CONFIG;
   if (!existing || !existing.config) {
-    await chrome.storage.local.set({ config: DEFAULT_CONFIG });
+    await storageSet({ config: DEFAULT_CONFIG });
     await setupSubscriptionRule(DEFAULT_CONFIG.subscriptionUrl);
   } else {
     cfg = existing.config;
@@ -390,13 +399,30 @@ chrome.runtime.onInstalled.addListener(async () => {
       cfg.geminiUsRouting = true;
       modified = true;
     }
+    if (cfg.coreMode !== "west") {
+      cfg.coreMode = "west";
+      modified = true;
+    }
+    const portMigration = {
+      proxyPort: [[10818, 10822], 55551],
+      httpPort: [[10819, 10823], 55552],
+      usProxyPort: [[10820, 10824], 55553],
+      usHttpPort: [[10821, 10825], 55554]
+    };
+    for (const key in portMigration) {
+      const [olds, fresh] = portMigration[key];
+      if (olds.includes(cfg[key])) {
+        cfg[key] = fresh;
+        modified = true;
+      }
+    }
     const missing = DEFAULT_CONFIG.proxyDomains.filter(d => !cfg.proxyDomains.includes(d) && !(cfg.bypassDomains || []).includes(d));
     if (missing.length > 0) {
       cfg.proxyDomains = [...(cfg.proxyDomains || []), ...missing];
       modified = true;
     }
     if (modified) {
-      await chrome.storage.local.set({ config: cfg });
+      await storageSet({ config: cfg });
     }
     await setupSubscriptionRule(cfg.subscriptionUrl || DEFAULT_CONFIG.subscriptionUrl);
   }
@@ -406,28 +432,30 @@ chrome.runtime.onInstalled.addListener(async () => {
   syncDomainRoutesToBackend(cfg.domainRoutes || DEFAULT_CONFIG.domainRoutes);
 });
 
-chrome.runtime.onStartup.addListener(async () => {
+if (typeof chrome !== "undefined" && chrome.runtime) chrome.runtime.onStartup.addListener(async () => {
   await applyProxySettings();
-  const existing = await chrome.storage.local.get("config");
+  const existing = await storageGet("config");
   const cfg = existing?.config || DEFAULT_CONFIG;
   checkServiceHealthAndSync();
   syncServersToBackend(cfg.servers || DEFAULT_CONFIG.servers);
   syncDomainRoutesToBackend(cfg.domainRoutes || DEFAULT_CONFIG.domainRoutes);
 });
 
-chrome.storage.onChanged.addListener((changes, area) => {
+if (extApi && extApi.storage) extApi.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.config) {
     applyProxySettings();
   }
 });
 
-if (chrome.proxy && chrome.proxy.onProxyError) {
-  chrome.proxy.onProxyError.addListener((details) => {
-    console.warn("West Proxy Error:", details.error);
-  });
-}
+try {
+  if (extApi && extApi.proxy && extApi.proxy.onProxyError) {
+    extApi.proxy.onProxyError.addListener((details) => {
+      console.warn("West Proxy Error:", details.error);
+    });
+  }
+} catch(e) {}
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+if (extApi && extApi.runtime) extApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "APPLY_PROXY") {
     applyProxySettings().then(() => sendResponse({ success: true }));
     return true;
@@ -446,11 +474,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       try {
-        const data = await chrome.storage.local.get("config");
+        const data = await storageGet("config");
         const cfg = data.config || DEFAULT_CONFIG;
         cfg.activeServerId = server.id;
         cfg.activeServer = server;
-        await chrome.storage.local.set({ config: cfg });
+        await storageSet({ config: cfg });
         await applyProxySettings();
 
         // Attempt informing local West core service
@@ -461,7 +489,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             body: JSON.stringify({ server: server })
           });
           const resData = await res.json();
-          sendResponse({ success: true, coreUpdated: resData.success, message: resData.message });
+          sendResponse({ success: true, coreUpdated: resData.success, message: resData.message, exitCountry: resData.exitCountry, lockedCountry: resData.lockedCountry });
         } catch(coreErr) {
           sendResponse({ success: true, coreUpdated: false, message: "Сервер выбран в PAC (служба оффлайн)" });
         }
@@ -487,12 +515,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ success: false, error: "Не удалось распознать формат ссылок" });
           return;
         }
-        const data = await chrome.storage.local.get("config");
+        const data = await storageGet("config");
         const cfg = data.config || DEFAULT_CONFIG;
         cfg.servers = parsed.servers;
         cfg.subscriptionInfo = parsed.subInfo || cfg.subscriptionInfo;
         cfg.lastUpdated = Date.now();
-        await chrome.storage.local.set({ config: cfg });
+        await storageSet({ config: cfg });
         sendResponse({ success: true, count: parsed.servers.length, subInfo: parsed.subInfo });
         return;
       }
@@ -535,7 +563,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
 
-        const data = await chrome.storage.local.get("config");
+        const data = await storageGet("config");
         const cfg = data.config || DEFAULT_CONFIG;
         cfg.subscriptionUrl = inputStr;
         cfg.servers = parsed.servers;
@@ -550,7 +578,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
         } catch(e) {}
 
-        await chrome.storage.local.set({ config: cfg });
+        await storageSet({ config: cfg });
         syncServersToBackend(cfg.servers);
 
         sendResponse({
@@ -585,8 +613,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           reconnecting: false,
           latency: latency,
           xrayRunning: statusData.xrayRunning,
-          externalCoreRunning: statusData.externalCoreRunning,
-          externalCorePort: statusData.externalCorePort,
           activeServer: statusData.activeServer,
           socksPort: statusData.socksPort,
           watchdogActive: statusData.watchdogActive,
@@ -626,7 +652,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "SET_DOMAIN_ROUTE") {
     (async () => {
       try {
-        const data = await chrome.storage.local.get("config");
+        const data = await storageGet("config");
         const cfg = data.config || DEFAULT_CONFIG;
         if (!cfg.domainRoutes) cfg.domainRoutes = {};
         const domain = cleanDomainForPac(message.domain);
@@ -639,7 +665,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             if (!cfg.proxyDomains.includes(domain)) cfg.proxyDomains.push(domain);
             cfg.bypassDomains = (cfg.bypassDomains || []).filter(d => d !== domain);
           }
-          await chrome.storage.local.set({ config: cfg });
+          await storageSet({ config: cfg });
           await applyProxySettings();
           syncDomainRoutesToBackend(cfg.domainRoutes);
           sendResponse({ success: true });
@@ -656,12 +682,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "REMOVE_DOMAIN_ROUTE") {
     (async () => {
       try {
-        const data = await chrome.storage.local.get("config");
+        const data = await storageGet("config");
         const cfg = data.config || DEFAULT_CONFIG;
         if (cfg.domainRoutes && message.domain) {
           const domain = cleanDomainForPac(message.domain);
           delete cfg.domainRoutes[domain];
-          await chrome.storage.local.set({ config: cfg });
+          await storageSet({ config: cfg });
           await applyProxySettings();
           syncDomainRoutesToBackend(cfg.domainRoutes);
         }
@@ -676,10 +702,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "TOGGLE_GEMINI_US") {
     (async () => {
       try {
-        const data = await chrome.storage.local.get("config");
+        const data = await storageGet("config");
         const cfg = data.config || DEFAULT_CONFIG;
         cfg.geminiUsRouting = !!message.enabled;
-        const usSrv = message.serverId || cfg.geminiServerId || (typeof findUsServer === "function" ? findUsServer(cfg.servers || DEFAULT_CONFIG.servers)?.id : null) || "srv_27";
+        const pool = cfg.servers || DEFAULT_CONFIG.servers || [];
+        const usVless = pool.find(s => (s.flag === "🇺🇸" || /usa|united states/i.test(s.name || "")) && (s.proto || "").toLowerCase() === "vless");
+        const usSrv = message.serverId || cfg.geminiServerId || usVless?.id || null;
         cfg.geminiServerId = usSrv;
         if (!cfg.domainRoutes) cfg.domainRoutes = {};
 
@@ -688,7 +716,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           "generativelanguage.googleapis.com", "makersuite.google.com", "bard.google.com",
           "deepmind.google", "notebooklm.google.com", "aisandbox-pa.googleapis.com",
           "proactivebackend-pa.googleapis.com", "cloudaicompanion.googleapis.com",
-          "tasks.google.com", "tasks.sandbox.google.com", "tasks-pa.clients6.google.com"
+          "tasks.google.com", "tasks.sandbox.google.com", "tasks-pa.clients6.google.com",
+          "geminiweb-pa.clients6.google.com", "geminiweb-pa.clients.google.com",
+          "waa-pa.clients6.google.com", "push.clients6.google.com", "content-push.googleapis.com",
+          "accounts.google.com", "gemini.gstatic.com", "people-pa.clients6.google.com",
+          "signaler-pa.clients6.google.com", "appsgenaiserver-pa.clients6.google.com"
         ];
 
         for (const gd of geminiList) {
@@ -700,7 +732,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             delete cfg.domainRoutes[gd];
           }
         }
-        await chrome.storage.local.set({ config: cfg });
+        await storageSet({ config: cfg });
         await applyProxySettings();
         syncDomainRoutesToBackend(cfg.domainRoutes);
         sendResponse({ success: true, enabled: cfg.geminiUsRouting, serverId: usSrv });

@@ -33,11 +33,11 @@ def terminate_west_xray():
         except Exception:
             pass
 
-    # 2. Port owner inspection (10818, 10819, 10820, 10821)
+    # 2. Port owner inspection (55551, 55552, 55553, 55554)
     try:
         import psutil
         for conn in psutil.net_connections(kind='tcp'):
-            if conn.laddr and conn.laddr.port in (10818, 10819, 10820, 10821):
+            if conn.laddr and conn.laddr.port in (55551, 55552, 55553, 55554):
                 if conn.pid:
                     xray_pids.add(conn.pid)
     except Exception:
@@ -252,10 +252,10 @@ def restart_west_service():
                 except Exception:
                     pass
 
-    # 3. Wait for ports 10850 and 10818 to release and become freely bindable
-    deadline = time.time() + 3.0
+    # 3. Wait for ports 10850 and 55551 to release and become freely bindable
+    deadline = time.time() + 10.0
     while time.time() < deadline:
-        if can_bind_port(10850) and can_bind_port(10818):
+        if can_bind_port(10850) and can_bind_port(55551):
             break
         time.sleep(0.05)
 
@@ -281,7 +281,7 @@ def restart_west_service():
     )
 
     # 5. Wait for new service to respond on port 10850
-    deadline = time.time() + 5.0
+    deadline = time.time() + 15.0
     while time.time() < deadline:
         if is_port_listening(10850):
             break
