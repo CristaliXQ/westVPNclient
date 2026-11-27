@@ -2,17 +2,17 @@ let appConfig = null;
 let currentTabDomain = "";
 let currentDomainSubTab = "dedicated";
 let serverPings = {};
+let liveExitCountry = null;
+let liveUsExitCountry = null;
+let liveGeminiOk = null;
 
 const UI_STATE_KEY = "uiState";
 let uiState = { tab: "servers", subTab: "dedicated", scroll: {} };
 
-// Firefox/LibreWolf exposes both `browser` (promises) and `chrome` (callbacks).
-// Guarantee `chrome` exists so callback-style runtime.sendMessage keeps working.
 if (typeof chrome === "undefined" && typeof browser !== "undefined") {
   window.chrome = browser;
 }
 
-// Firefox/LibreWolf: chrome.* callbacks return no promise. Normalize once.
 const api = (() => {
   const isFF = typeof browser !== "undefined" && browser.runtime &&
     String(browser.runtime.getURL("")).indexOf("moz-extension://") === 0;
@@ -32,23 +32,32 @@ const api = (() => {
   };
 })();
 
+function escHtml(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function saveUiState() {
   try {
     uiState.scroll.servers = document.getElementById("serversListContainer")?.scrollTop || 0;
-    uiState.scroll.recommended = document.getElementById("recListContainer")?.scrollTop || 0;
     uiState.scroll.dedicated = document.getElementById("dedicatedListContainer")?.scrollTop || 0;
     api.storageSet({ [UI_STATE_KEY]: uiState });
-  } catch(e) {}
+  } catch (e) {}
 }
 
 async function loadUiState() {
   try {
     const d = await api.storageGet(UI_STATE_KEY);
     if (d[UI_STATE_KEY]) uiState = Object.assign(uiState, d[UI_STATE_KEY]);
-  } catch(e) {}
+    if (!["servers", "routing", "settings"].includes(uiState.tab)) uiState.tab = "servers";
+  } catch (e) {}
 }
 
 function activateTab(tabName, persist = true) {
+  if (!["servers", "routing", "settings"].includes(tabName)) tabName = "servers";
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === tabName));
   document.querySelectorAll(".pane").forEach(p => p.classList.toggle("active", p.id === "tab-" + tabName));
   uiState.tab = tabName;
@@ -57,7 +66,7 @@ function activateTab(tabName, persist = true) {
   if (sc) {
     requestAnimationFrame(() => {
       const el = document.getElementById(tabName === "servers" ? "serversListContainer" :
-        tabName === "recommended" ? "recListContainer" : tabName === "routing" ? "dedicatedListContainer" : "");
+        tabName === "routing" ? "dedicatedListContainer" : "");
       if (el) el.scrollTop = sc;
     });
   }
@@ -85,24 +94,29 @@ function showToast(message) {
   if (!toast) return;
   toast.textContent = message;
   toast.classList.add("show");
-  setTimeout(() => {
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => {
     toast.classList.remove("show");
   }, 2500);
 }
 
-function updateCoreStatus(state) {
+function updateCoreStatus(state, detail) {
   const dot = document.getElementById("coreStatusDot");
   const txt = document.getElementById("coreStatusText");
   if (dot) {
     dot.className = "core-dot" + (state === "ok" ? " ok" : state === "wait" ? " wait" : " off");
   }
   if (txt) {
-    if (state === "wait") {
-      txt.textContent = "West Core · подключение";
+    if (detail) {
+      txt.textContent = detail;
+    } else if (!appConfig?.enabled) {
+      txt.textContent = "VPN выключен";
+    } else if (state === "wait") {
+      txt.textContent = "Подключение...";
     } else if (state === "off") {
-      txt.textContent = "West Core · офлайн";
+      txt.textContent = "Служба не запущена";
     } else {
-      txt.textContent = `West Core · ${appConfig?.proxyPort || 55551} · ${appConfig?.usProxyPort || 55553} US`;
+      txt.textContent = "Работает";
     }
   }
 }
@@ -114,31 +128,32 @@ async function saveConfig() {
   });
 }
 
-function getUsServers(servers) {
-  const list = servers || [];
-  return list.filter(s => {
-    const n = (s.name || "").toLowerCase();
-    return s.flag === "🇺🇸" || n.includes("usa") || n.includes("us ") || n.includes("united states");
-  });
-}
-
 const ISO_BY_FLAG = {
   "🇺🇸": "US", "🇬🇧": "GB", "🇸🇪": "SE", "🇩🇪": "DE", "🇳🇱": "NL", "🇫🇮": "FI",
-  "🇵🇱": "PL", "🇱🇻": "LV", "🇫🇷": "FR", "🇮🇹": "IT", "🇨🇿": "CZ", "🇦🇹": "AT",
-  "🇪🇸": "ES", "🇹🇷": "TR", "🇯🇵": "JP", "🇸🇬": "SG", "🇨🇦": "CA", "🇷🇺": "RU",
-  "🇲🇩": "MD", "🇷🇴": "RO", "🇰🇿": "KZ", "🇦🇺": "AU", "🇭🇰": "HK", "🇨🇭": "CH",
-  "🇧🇪": "BE", "🇩🇰": "DK", "🇳🇴": "NO", "🇮🇱": "IL", "🇦🇪": "AE", "🇺🇦": "UA",
-  "🇭🇺": "HU", "🇧🇬": "BG", "🇧🇷": "BR", "🇮🇳": "IN"
+  "🇵🇱": "PL", "🇱🇻": "LV", "🇪🇪": "EE", "🇱🇹": "LT", "🇫🇷": "FR", "🇮🇹": "IT",
+  "🇨🇿": "CZ", "🇦🇹": "AT", "🇪🇸": "ES", "🇹🇷": "TR", "🇯🇵": "JP", "🇸🇬": "SG",
+  "🇨🇦": "CA", "🇷🇺": "RU", "🇲🇩": "MD", "🇷🇴": "RO", "🇰🇿": "KZ", "🇦🇺": "AU",
+  "🇭🇰": "HK", "🇨🇭": "CH", "🇧🇪": "BE", "🇩🇰": "DK", "🇳🇴": "NO", "🇮🇱": "IL",
+  "🇦🇪": "AE", "🇺🇦": "UA", "🇭🇺": "HU", "🇧🇬": "BG", "🇧🇷": "BR", "🇮🇳": "IN",
+  "🇫🇲": "FM", "🇵🇪": "PE", "🇹🇭": "TH", "🇮🇪": "IE", "🇵🇹": "PT", "🇬🇷": "GR",
+  "🇷🇸": "RS", "🇸🇰": "SK", "🇸🇮": "SI", "🇭🇷": "HR", "🇨🇾": "CY", "🇱🇺": "LU",
+  "🇮🇸": "IS", "🇰🇷": "KR", "🇹🇼": "TW", "🇻🇳": "VN", "🇮🇩": "ID", "🇲🇾": "MY",
+  "🇲🇽": "MX", "🇦🇷": "AR", "🇨🇱": "CL", "🇿🇦": "ZA"
 };
 
 const COUNTRY_NAMES = {
-  US: "United States", GB: "United Kingdom", SE: "Sweden", DE: "Germany",
-  NL: "Netherlands", FI: "Finland", PL: "Poland", LV: "Latvia", FR: "France",
-  IT: "Italy", CZ: "Czechia", AT: "Austria", ES: "Spain", TR: "Turkey",
-  JP: "Japan", SG: "Singapore", CA: "Canada", RU: "Russia", MD: "Moldova",
-  RO: "Romania", KZ: "Kazakhstan", AU: "Australia", HK: "Hong Kong",
-  CH: "Switzerland", BE: "Belgium", DK: "Denmark", NO: "Norway", IL: "Israel",
-  AE: "UAE", UA: "Ukraine", HU: "Hungary", BG: "Bulgaria", BR: "Brazil", IN: "India"
+  US: "США", GB: "Великобритания", SE: "Швеция", DE: "Германия",
+  NL: "Нидерланды", FI: "Финляндия", PL: "Польша", LV: "Латвия", EE: "Эстония",
+  LT: "Литва", FR: "Франция", IT: "Италия", CZ: "Чехия", AT: "Австрия",
+  ES: "Испания", TR: "Турция", JP: "Япония", SG: "Сингапур", CA: "Канада",
+  RU: "Россия", MD: "Молдова", RO: "Румыния", KZ: "Казахстан", AU: "Австралия",
+  HK: "Гонконг", CH: "Швейцария", BE: "Бельгия", DK: "Дания", NO: "Норвегия",
+  IL: "Израиль", AE: "ОАЭ", UA: "Украина", HU: "Венгрия", BG: "Болгария",
+  BR: "Бразилия", IN: "Индия", FM: "Микронезия", PE: "Перу", TH: "Таиланд",
+  IE: "Ирландия", PT: "Португалия", GR: "Греция", RS: "Сербия", SK: "Словакия",
+  SI: "Словения", HR: "Хорватия", CY: "Кипр", LU: "Люксембург", IS: "Исландия",
+  KR: "Южная Корея", TW: "Тайвань", VN: "Вьетнам", ID: "Индонезия", MY: "Малайзия",
+  MX: "Мексика", AR: "Аргентина", CL: "Чили", ZA: "ЮАР"
 };
 
 const COUNTRY_WORDS = {
@@ -147,23 +162,90 @@ const COUNTRY_WORDS = {
   "berlin": "DE", "netherlands": "NL", "amsterdam": "NL", "holland": "NL",
   "finland": "FI", "helsinki": "FI", "sweden": "SE", "stockholm": "SE",
   "poland": "PL", "warsaw": "PL", "latvia": "LV", "riga": "LV",
-  "france": "FR", "paris": "FR", "italy": "IT", "milan": "IT", "rome": "IT",
-  "czech": "CZ", "praha": "CZ", "austria": "AT", "vienna": "AT",
-  "spain": "ES", "madrid": "ES", "turkey": "TR", "istanbul": "TR",
-  "japan": "JP", "tokyo": "JP", "singapore": "SG", "canada": "CA",
-  "toronto": "CA", "russia": "RU", "moscow": "RU", "moldova": "MD",
-  "romania": "RO", "bucharest": "RO", "kazakhstan": "KZ", "almaty": "KZ",
-  "hong kong": "HK", "switzerland": "CH", "zurich": "CH", "belgium": "BE",
-  "brussels": "BE", "denmark": "DK", "copenhagen": "DK", "norway": "NO",
-  "oslo": "NO", "israel": "IL", "dubai": "AE", "ukraine": "UA", "budapest": "HU"
+  "estonia": "EE", "tallinn": "EE", "lithuania": "LT", "vilnius": "LT",
+  "bulgaria": "BG", "sofia": "BG", "france": "FR", "paris": "FR",
+  "italy": "IT", "milan": "IT", "rome": "IT", "czech": "CZ", "praha": "CZ",
+  "prague": "CZ", "austria": "AT", "vienna": "AT", "spain": "ES", "madrid": "ES",
+  "turkey": "TR", "istanbul": "TR", "japan": "JP", "tokyo": "JP",
+  "singapore": "SG", "canada": "CA", "toronto": "CA", "russia": "RU",
+  "moscow": "RU", "moldova": "MD", "romania": "RO", "bucharest": "RO",
+  "kazakhstan": "KZ", "almaty": "KZ", "hong kong": "HK",
+  "switzerland": "CH", "zurich": "CH", "belgium": "BE", "brussels": "BE",
+  "denmark": "DK", "copenhagen": "DK", "norway": "NO", "oslo": "NO",
+  "israel": "IL", "dubai": "AE", "uae": "AE", "ukraine": "UA",
+  "budapest": "HU", "hungary": "HU", "australia": "AU", "brazil": "BR", "india": "IN",
+  "micronesia": "FM", "peru": "PE", "thailand": "TH", "bangkok": "TH",
+  "ireland": "IE", "portugal": "PT", "greece": "GR", "serbia": "RS",
+  "slovakia": "SK", "slovenia": "SI", "croatia": "HR", "cyprus": "CY",
+  "luxembourg": "LU", "iceland": "IS", "korea": "KR", "taiwan": "TW",
+  "vietnam": "VN", "indonesia": "ID", "malaysia": "MY", "mexico": "MX",
+  "argentina": "AR", "chile": "CL", "south africa": "ZA"
 };
+
+const PRIORITY_COUNTRIES = ["DE", "NL", "FI", "GB", "US", "BG", "SE", "PL", "FR", "CH", "TR", "LV", "EE", "ES", "KZ", "AE"];
+
+const FLAG_SVGS = {
+  DE: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#18181b"/><rect y="5.3" width="24" height="5.4" fill="#dd2c2c"/><rect y="10.6" width="24" height="5.4" fill="#facc15"/></svg>',
+  NL: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#ae1c28"/><rect y="5.3" width="24" height="5.4" fill="#f8fafc"/><rect y="10.6" width="24" height="5.4" fill="#21468b"/></svg>',
+  FI: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#f8fafc"/><rect x="6" width="4" height="16" fill="#003580"/><rect y="6" width="24" height="4" fill="#003580"/></svg>',
+  US: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#b22234"/><path d="M0 2.4h24M0 5.3h24M0 8.2h24M0 11.1h24M0 14h24" stroke="#f8fafc" stroke-width="1.3"/><rect width="11" height="8.6" fill="#3c3b6e"/><circle cx="3" cy="2.5" r=".7" fill="#fff"/><circle cx="6" cy="2.5" r=".7" fill="#fff"/><circle cx="9" cy="2.5" r=".7" fill="#fff"/><circle cx="4.5" cy="4.4" r=".7" fill="#fff"/><circle cx="7.5" cy="4.4" r=".7" fill="#fff"/><circle cx="3" cy="6.3" r=".7" fill="#fff"/><circle cx="6" cy="6.3" r=".7" fill="#fff"/><circle cx="9" cy="6.3" r=".7" fill="#fff"/></svg>',
+  GB: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#012169"/><path d="M0 0L24 16M24 0L0 16" stroke="#fff" stroke-width="2.6"/><path d="M0 0L24 16M24 0L0 16" stroke="#c8102e" stroke-width="1.2"/><path d="M12 0v16M0 8h24" stroke="#fff" stroke-width="4.2"/><path d="M12 0v16M0 8h24" stroke="#c8102e" stroke-width="2.4"/></svg>',
+  BG: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#f8fafc"/><rect y="5.3" width="24" height="5.4" fill="#00966e"/><rect y="10.6" width="24" height="5.4" fill="#d62612"/></svg>',
+  SE: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#006aa7"/><rect x="6.5" width="3.2" height="16" fill="#fecc00"/><rect y="6.4" width="24" height="3.2" fill="#fecc00"/></svg>',
+  PL: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="8" fill="#f8fafc"/><rect y="8" width="24" height="8" fill="#dc143c"/></svg>',
+  FR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="8" height="16" fill="#0055a4"/><rect x="8" width="8" height="16" fill="#f8fafc"/><rect x="16" width="8" height="16" fill="#ef4135"/></svg>',
+  IT: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="8" height="16" fill="#009246"/><rect x="8" width="8" height="16" fill="#f8fafc"/><rect x="16" width="8" height="16" fill="#ce2b37"/></svg>',
+  CH: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#d52b1e"/><rect x="10.2" y="3.2" width="3.6" height="9.6" fill="#fff"/><rect x="7.2" y="6.2" width="9.6" height="3.6" fill="#fff"/></svg>',
+  AT: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#ed2939"/><rect y="5.3" width="24" height="5.4" fill="#f8fafc"/><rect y="10.6" width="24" height="5.4" fill="#ed2939"/></svg>',
+  CZ: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="8" fill="#f8fafc"/><rect y="8" width="24" height="8" fill="#d7141a"/><polygon points="0,0 11.5,8 0,16" fill="#11457e"/></svg>',
+  EE: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#0072ce"/><rect y="5.3" width="24" height="5.4" fill="#18181b"/><rect y="10.6" width="24" height="5.4" fill="#f8fafc"/></svg>',
+  LV: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="6.2" fill="#9e3039"/><rect y="6.2" width="24" height="3.6" fill="#f8fafc"/><rect y="9.8" width="24" height="6.2" fill="#9e3039"/></svg>',
+  LT: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#fdb913"/><rect y="5.3" width="24" height="5.4" fill="#006a44"/><rect y="10.6" width="24" height="5.4" fill="#c1272d"/></svg>',
+  ES: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="4" fill="#aa151b"/><rect y="4" width="24" height="8" fill="#f1bf00"/><rect y="12" width="24" height="4" fill="#aa151b"/></svg>',
+  TR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#e30a17"/><circle cx="9.2" cy="8" r="3.6" fill="#fff"/><circle cx="10.4" cy="8" r="2.9" fill="#e30a17"/><polygon points="13.5,8 15.8,7.2 14.4,9.1 14.4,6.9 15.8,8.8" fill="#fff"/></svg>',
+  CA: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="6" height="16" fill="#ff0000"/><rect x="6" width="12" height="16" fill="#fff"/><rect x="18" width="6" height="16" fill="#ff0000"/><polygon points="12,3.5 13.4,7 16,6.5 14.2,9 15.5,10.5 12.6,10.2 12.6,13 11.4,13 11.4,10.2 8.5,10.5 9.8,9 8,6.5 10.6,7" fill="#ff0000"/></svg>',
+  JP: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#f8fafc"/><circle cx="12" cy="8" r="4.3" fill="#bc002d"/></svg>',
+  SG: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="8" fill="#ef3340"/><rect y="8" width="24" height="8" fill="#f8fafc"/><circle cx="5.8" cy="4" r="2.2" fill="#fff"/><circle cx="6.7" cy="4" r="1.9" fill="#ef3340"/></svg>',
+  HK: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#de2910"/><circle cx="12" cy="8" r="3.2" fill="none" stroke="#fff" stroke-width="1.3" stroke-dasharray="2.5 1.5"/></svg>',
+  AE: '<svg class="flag-svg" viewBox="0 0 24 16"><rect x="6" width="18" height="5.4" fill="#00732f"/><rect x="6" y="5.3" width="18" height="5.4" fill="#f8fafc"/><rect x="6" y="10.6" width="18" height="5.4" fill="#18181b"/><rect width="6.5" height="16" fill="#ff0000"/></svg>',
+  KZ: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#00afca"/><circle cx="12" cy="8" r="3" fill="#fec50c"/></svg>',
+  MD: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="8" height="16" fill="#0046ae"/><rect x="8" width="8" height="16" fill="#ffd200"/><rect x="16" width="8" height="16" fill="#cc092f"/><rect x="10.5" y="6.2" width="3" height="3.6" fill="#7c4a18"/></svg>',
+  RO: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="8" height="16" fill="#002b7f"/><rect x="8" width="8" height="16" fill="#fcd116"/><rect x="16" width="8" height="16" fill="#ce1126"/></svg>',
+  UA: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="8" fill="#0057b7"/><rect y="8" width="24" height="8" fill="#ffd700"/></svg>',
+  RU: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#f8fafc"/><rect y="5.3" width="24" height="5.4" fill="#0039a6"/><rect y="10.6" width="24" height="5.4" fill="#d52b1e"/></svg>',
+  AU: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#00008b"/><rect width="10.5" height="7" fill="#012169"/><path d="M5.25 0v7M0 3.5h10.5" stroke="#fff" stroke-width="1.8"/><path d="M5.25 0v7M0 3.5h10.5" stroke="#c8102e" stroke-width="1"/><circle cx="18" cy="4.5" r=".9" fill="#fff"/><circle cx="15" cy="9" r=".9" fill="#fff"/><circle cx="20" cy="9" r=".9" fill="#fff"/><circle cx="17.5" cy="12.5" r=".9" fill="#fff"/></svg>',
+  BR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#009b3a"/><polygon points="12,2 21,8 12,14 3,8" fill="#fedf00"/><circle cx="12" cy="8" r="3" fill="#002776"/></svg>',
+  IN: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#ff9933"/><rect y="5.3" width="24" height="5.4" fill="#f8fafc"/><rect y="10.6" width="24" height="5.4" fill="#138808"/><circle cx="12" cy="8" r="1.8" fill="none" stroke="#000080" stroke-width="1"/></svg>',
+  IL: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#f8fafc"/><rect y="1.5" width="24" height="2" fill="#0038b8"/><rect y="12.5" width="24" height="2" fill="#0038b8"/><polygon points="12,5 14.8,9.8 9.2,9.8" fill="none" stroke="#0038b8" stroke-width="1"/><polygon points="12,11 14.8,6.2 9.2,6.2" fill="none" stroke="#0038b8" stroke-width="1"/></svg>',
+  NO: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#ba0c2f"/><rect x="6" width="4" height="16" fill="#fff"/><rect y="6" width="24" height="4" fill="#fff"/><rect x="7" width="2" height="16" fill="#00205b"/><rect y="7" width="24" height="2" fill="#00205b"/></svg>',
+  DK: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#c60c30"/><rect x="6.5" width="2.8" height="16" fill="#fff"/><rect y="6.6" width="24" height="2.8" fill="#fff"/></svg>',
+  BE: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="8" height="16" fill="#18181b"/><rect x="8" width="8" height="16" fill="#fae042"/><rect x="16" width="8" height="16" fill="#ed2939"/></svg>',
+  HU: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#cd2a3e"/><rect y="5.3" width="24" height="5.4" fill="#f8fafc"/><rect y="10.6" width="24" height="5.4" fill="#436f4d"/></svg>',
+  TH: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#a51931"/><rect y="2.8" width="24" height="10.4" fill="#f8fafc"/><rect y="5.4" width="24" height="5.2" fill="#2d2a4a"/></svg>',
+  PE: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="8" height="16" fill="#d91023"/><rect x="8" width="8" height="16" fill="#f8fafc"/><rect x="16" width="8" height="16" fill="#d91023"/></svg>',
+  FM: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#75b2dd"/><circle cx="12" cy="4" r="1" fill="#fff"/><circle cx="12" cy="12" r="1" fill="#fff"/><circle cx="8" cy="8" r="1" fill="#fff"/><circle cx="16" cy="8" r="1" fill="#fff"/></svg>',
+  IE: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="8" height="16" fill="#169b62"/><rect x="8" width="8" height="16" fill="#f8fafc"/><rect x="16" width="8" height="16" fill="#ff883e"/></svg>',
+  PT: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="9.5" height="16" fill="#006600"/><rect x="9.5" width="14.5" height="16" fill="#ff0000"/><circle cx="9.5" cy="8" r="2.8" fill="#ffff00"/></svg>',
+  GR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#0d5eaf"/><path d="M0 3.2h24M0 7h24M0 10.8h24M0 14.5h24" stroke="#fff" stroke-width="1.6"/><rect width="10" height="8.5" fill="#0d5eaf"/><path d="M5 0v8.5M0 4.25h10" stroke="#fff" stroke-width="1.8"/></svg>',
+  KR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#f8fafc"/><circle cx="12" cy="8" r="3.6" fill="#cd2e3a"/><path d="M8.4 8a3.6 3.6 0 0 0 7.2 0z" fill="#0047a0"/></svg>',
+  TW: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fe0000"/><rect width="11" height="8.5" fill="#000095"/><circle cx="5.5" cy="4.25" r="2.2" fill="#fff"/></svg>'
+};
+
+const AUTO_FLAG_SVG = '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" rx="2" fill="#1b1830"/><polygon points="13.5,2.5 8,9 11.8,9 10.5,13.5 16,7 12.2,7" fill="#a99df8"/></svg>';
+
+function renderFlagHtml(code) {
+  if (code === "AUTO") return AUTO_FLAG_SVG;
+  if (code && FLAG_SVGS[code]) return FLAG_SVGS[code];
+  const label = code && code !== "--" ? escHtml(code) : "??";
+  return `<span class="flag-iso-fallback">${label}</span>`;
+}
 
 function countryOf(server) {
   if (!server) return { code: "--", name: "Неизвестно" };
-  const flag = server.flag || extractFlag(server.name, server.host);
+  const flag = (server.flag && server.flag !== "🌐") ? server.flag : extractFlag(server.name, server.host);
   const code = ISO_BY_FLAG[flag];
   if (code) return { code, name: COUNTRY_NAMES[code] || code };
-  const n = (server.name || " " + (server.host || "")).toLowerCase();
+  const n = ((server.name || "") + " " + (server.host || "")).toLowerCase();
   for (const key in COUNTRY_WORDS) {
     if (n.includes(key)) {
       const c = COUNTRY_WORDS[key];
@@ -173,25 +255,15 @@ function countryOf(server) {
   return { code: "--", name: "Другое" };
 }
 
-function pluralRu(n, forms) {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod10 === 1 && mod100 !== 11) return forms[0];
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return forms[1];
-  return forms[2];
-}
-
 const ICONS = {
   target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/></svg>',
-  star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
-  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>'
 };
 
-function isUnsupportedProto(server) {
-  const p = (server.proto || "").toLowerCase();
-  return p === "hy2" || p === "hysteria2";
+function isGeminiSystemDomain(domain) {
+  return typeof GEMINI_DOMAINS !== "undefined" && Array.isArray(GEMINI_DOMAINS) && GEMINI_DOMAINS.includes(domain);
 }
 
 function updateBadgeAndUI() {
@@ -199,34 +271,36 @@ function updateBadgeAndUI() {
   const activeHeader = document.getElementById("activeServerHeader");
   const activeFlag = document.getElementById("activeServerFlag");
   const activePing = document.getElementById("activeServerPing");
+  const countryNameEl = document.getElementById("activeCountryName");
 
-  if (masterToggle) masterToggle.checked = appConfig.enabled;
+  if (masterToggle) masterToggle.checked = appConfig.enabled && appConfig.mode !== "direct";
 
+  const activeMode = appConfig.mode === "smart" ? "smart" : "all";
   document.querySelectorAll(".mode-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.mode === appConfig.mode);
+    btn.classList.toggle("active", btn.dataset.mode === activeMode);
   });
-
-  updateCoreStatus("ok");
 
   const serversBadge = document.getElementById("serversCountBadge");
   if (serversBadge) serversBadge.textContent = (appConfig.servers || []).length;
 
-  const customCount = Object.keys(appConfig.domainRoutes || {}).length;
-  const customCountBadge = document.getElementById("domainRulesCountBadge");
-  if (customCountBadge) customCountBadge.textContent = customCount;
-
   const activeSrv = (appConfig.servers || []).find(s => s.id === appConfig.activeServerId) || appConfig.activeServer || (appConfig.servers || [])[0];
   if (activeHeader && activeSrv) {
     const sName = cleanServerName(activeSrv.name);
-    activeHeader.textContent = sName || "Подключен";
+    activeHeader.textContent = sName || "Подключён";
     const country = countryOf(activeSrv);
-    if (activeFlag) activeFlag.textContent = country.code;
-    const countryNameEl = document.getElementById("activeCountryName");
-    if (countryNameEl) countryNameEl.textContent = country.name;
+    const shownCode = liveExitCountry || country.code;
+    const shownName = (liveExitCountry && COUNTRY_NAMES[liveExitCountry]) ? COUNTRY_NAMES[liveExitCountry] : country.name;
+    if (activeFlag) activeFlag.innerHTML = renderFlagHtml(shownCode);
+    if (countryNameEl) countryNameEl.textContent = shownName;
     const pingVal = serverPings[activeSrv.id];
     if (activePing) {
       activePing.textContent = pingVal ? `${pingVal} ms` : "";
     }
+  } else if (activeHeader) {
+    activeHeader.textContent = "Нет подписки";
+    if (activeFlag) activeFlag.innerHTML = renderFlagHtml("--");
+    if (countryNameEl) countryNameEl.textContent = "Добавьте узлы";
+    if (activePing) activePing.textContent = "";
   }
 }
 
@@ -234,76 +308,59 @@ function updateCurrentSiteBar() {
   const domainEl = document.getElementById("currentDomain");
   const statusEl = document.getElementById("currentSiteStatus");
   const btnEl = document.getElementById("currentSiteBtn");
-  const geminiBtn = document.getElementById("geminiSiteQuickBtn");
   if (!domainEl || !statusEl || !btnEl) return;
 
   if (!currentTabDomain) {
     domainEl.textContent = "Служебная вкладка";
-    statusEl.textContent = "Direct";
+    statusEl.textContent = "Напрямую";
     statusEl.className = "site-status direct";
     btnEl.style.display = "none";
-    if (geminiBtn) geminiBtn.style.display = "none";
     return;
   }
 
   domainEl.textContent = currentTabDomain;
-  btnEl.style.display = "inline-flex";
-
-  const isLan = currentTabDomain === "localhost" ||
-    currentTabDomain === "127.0.0.1" ||
-    currentTabDomain.endsWith(".local") ||
-    currentTabDomain.endsWith(".lan") ||
-    currentTabDomain.startsWith("192.168.") ||
-    currentTabDomain.startsWith("10.");
-  if (isLan) {
-    statusEl.textContent = "LAN (Direct)";
+  if (!appConfig.enabled || appConfig.mode === "direct") {
+    statusEl.textContent = "VPN выключен";
     statusEl.className = "site-status direct";
     btnEl.style.display = "none";
-    if (geminiBtn) geminiBtn.style.display = "none";
     return;
   }
 
-  // Populate site dropdown if needed
+  btnEl.style.display = "inline-flex";
 
-  const isGeminiSite = currentTabDomain.includes("gemini") || currentTabDomain.includes("aistudio") || currentTabDomain.includes("makersuite") || currentTabDomain.includes("bard.google");
+  if (isLanDomain(currentTabDomain)) {
+    statusEl.textContent = "LAN · Напрямую";
+    statusEl.className = "site-status direct";
+    btnEl.style.display = "none";
+    return;
+  }
+
   const assignedServerId = (appConfig.domainRoutes || {})[currentTabDomain];
-
   if (assignedServerId) {
     if (assignedServerId === "direct") {
-      statusEl.textContent = "Direct";
+      statusEl.textContent = "Напрямую";
       statusEl.className = "site-status direct";
       btnEl.textContent = "В VPN";
+    } else if (assignedServerId === "auto-us") {
+      statusEl.textContent = liveUsExitCountry ? `AI · ${liveUsExitCountry}` : "AI · Авто";
+      statusEl.className = "site-status gemini-us";
+      btnEl.textContent = "В Direct";
     } else {
       const srvObj = (appConfig.servers || []).find(s => s.id === assignedServerId);
-      const isUs = srvObj && (srvObj.flag === "🇺🇸" || (srvObj.name && srvObj.name.includes("USA")));
-      if (isUs) {
-        statusEl.textContent = "US · Gemini";
-        statusEl.className = "site-status gemini-us";
-      } else {
-        statusEl.textContent = `VPN: ${srvObj ? cleanServerName(srvObj.name).slice(0, 16) : 'Выделенный'}`;
-        statusEl.className = "site-status proxy";
-      }
-      btnEl.textContent = "В Direct";
-    }
-    if (geminiBtn) geminiBtn.style.display = "none";
-    return;
-  }
-
-  const isYt = ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com", "gvt1.com", "youtube-nocookie.com", "yt.be", "youtubekids.com", "wide-youtube.l.google.com", "jnn-pa.googleapis.com"].some(
-    d => currentTabDomain === d || currentTabDomain.endsWith("." + d)
-  );
-
-  if (isYt) {
-    if (appConfig.youtubeDirect !== false) {
-      statusEl.textContent = "Zapret (Direct)";
-      statusEl.className = "site-status direct";
-      btnEl.textContent = "В VPN";
-    } else {
-      statusEl.textContent = "В VPN";
+      statusEl.textContent = srvObj ? `VPN · ${countryOf(srvObj).code}` : "VPN · Свой";
       statusEl.className = "site-status proxy";
       btnEl.textContent = "В Direct";
     }
-    if (geminiBtn) geminiBtn.style.display = "none";
+    return;
+  }
+
+  const isYt = ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com", "gvt1.com", "gvt2.com", "youtube-nocookie.com", "yt.be", "youtubekids.com", "wide-youtube.l.google.com", "youtube-ui.l.google.com", "youtubei.googleapis.com", "youtube.googleapis.com", "jnn-pa.googleapis.com"].some(
+    d => currentTabDomain === d || currentTabDomain.endsWith("." + d)
+  );
+  if (isYt) {
+    statusEl.textContent = "В VPN";
+    statusEl.className = "site-status proxy";
+    btnEl.style.display = "none";
     return;
   }
 
@@ -313,29 +370,30 @@ function updateCurrentSiteBar() {
   const inBypass = (appConfig.bypassDomains || []).some(
     d => currentTabDomain === d || currentTabDomain.endsWith("." + d)
   );
+  const isRuZone = /\.(ru|su|xn--p1ai)$/.test(currentTabDomain);
 
-  if (inProxy) {
+  if (inBypass) {
+    statusEl.textContent = "Напрямую";
+    statusEl.className = "site-status direct";
+    btnEl.textContent = "В VPN";
+  } else if (inProxy) {
     statusEl.textContent = "В VPN";
     statusEl.className = "site-status proxy";
     btnEl.textContent = "В Direct";
-  } else if (inBypass) {
-    statusEl.textContent = "В Direct";
-    statusEl.className = "site-status direct";
-    btnEl.textContent = "В VPN";
-  } else {
-    if (appConfig.mode === "all") {
-      statusEl.textContent = "В VPN (Все)";
-      statusEl.className = "site-status proxy";
-      btnEl.textContent = "В Direct";
-    } else {
-      statusEl.textContent = "Direct (По умолч.)";
+  } else if (appConfig.mode === "all") {
+    if (isRuZone) {
+      statusEl.textContent = "РФ · Напрямую";
       statusEl.className = "site-status direct";
       btnEl.textContent = "В VPN";
+    } else {
+      statusEl.textContent = "В VPN";
+      statusEl.className = "site-status proxy";
+      btnEl.textContent = "В Direct";
     }
-  }
-
-  if (geminiBtn) {
-    geminiBtn.style.display = isGeminiSite ? "inline-flex" : "none";
+  } else {
+    statusEl.textContent = "Напрямую";
+    statusEl.className = "site-status direct";
+    btnEl.textContent = "В VPN";
   }
 }
 
@@ -346,38 +404,28 @@ function isLanDomain(d) {
 
 function buildServerOptionsHtml(selectedId, includeDefault = true, includeDirect = true) {
   const servers = appConfig.servers || [];
-  const usServers = getUsServers(servers);
-  const otherServers = servers.filter(s => !usServers.includes(s));
   let html = "";
 
   if (includeDefault) {
-    html += `<option value="default" ${selectedId === 'default' ? 'selected' : ''}>Основной VPN (по умолч.)</option>`;
+    html += `<option value="default" ${selectedId === "default" ? "selected" : ""}>Основной VPN</option>`;
   }
   if (includeDirect) {
-    html += `<option value="direct" ${selectedId === 'direct' ? 'selected' : ''}>Direct (без VPN)</option>`;
+    html += `<option value="direct" ${selectedId === "direct" ? "selected" : ""}>Напрямую (без VPN)</option>`;
   }
-
-  if (usServers.length > 0) {
-    html += `<optgroup label="US — для Gemini / AI">`;
-    usServers.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-    usServers.forEach(s => {
-      html += `<option value="${s.id}" ${selectedId === s.id ? 'selected' : ''}>${cleanServerName(s.name)}</option>`;
-    });
-    html += `</optgroup>`;
-  }
+  html += `<option value="auto-us" ${selectedId === "auto-us" ? "selected" : ""}>Авто AI (Gemini)</option>`;
 
   const byCountry = new Map();
-  otherServers.forEach(s => {
+  servers.forEach(s => {
     const co = countryOf(s);
     if (!byCountry.has(co.code)) byCountry.set(co.code, { code: co.code, name: co.name, items: [] });
     byCountry.get(co.code).items.push(s);
   });
-  const groups = Array.from(byCountry.values()).sort((a, b) => a.name.localeCompare(b.name));
+  const groups = Array.from(byCountry.values()).sort((a, b) => a.name.localeCompare(b.name, "ru"));
   groups.forEach(g => {
     g.items.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-    html += `<optgroup label="${g.name} · ${pluralRu(g.items.length, ["узел", "узла", "узлов"])}">`;
+    html += `<optgroup label="${escHtml(g.name)} (${g.items.length})">`;
     g.items.forEach(s => {
-      html += `<option value="${s.id}" ${selectedId === s.id ? 'selected' : ''}>${cleanServerName(s.name)}</option>`;
+      html += `<option value="${escHtml(s.id)}" ${selectedId === s.id ? "selected" : ""}>${escHtml(cleanServerName(s.name))}</option>`;
     });
     html += `</optgroup>`;
   });
@@ -385,218 +433,95 @@ function buildServerOptionsHtml(selectedId, includeDefault = true, includeDirect
   return html;
 }
 
-
 function updateGeminiCard() {
   const geminiToggle = document.getElementById("geminiToggle");
   const geminiSelect = document.getElementById("geminiServerSelect");
+  const geminiDesc = document.getElementById("geminiTunnelDesc");
 
-  if (geminiToggle) geminiToggle.checked = !!appConfig.geminiUsRouting;
+  if (geminiToggle) geminiToggle.checked = appConfig.geminiUsRouting !== false;
+
+  if (geminiDesc) {
+    if (appConfig.geminiUsRouting === false) {
+      geminiDesc.textContent = "Выключен (используется основной сервер)";
+    } else if (liveUsExitCountry) {
+      const cName = COUNTRY_NAMES[liveUsExitCountry] || liveUsExitCountry;
+      geminiDesc.textContent = liveGeminiOk === false
+        ? `Туннель ${cName} (${liveUsExitCountry}) · поиск замены`
+        : `Работает через ${cName} (${liveUsExitCountry})`;
+    } else {
+      geminiDesc.textContent = "Автоподбор рабочего узла для Gemini и Google AI";
+    }
+  }
 
   if (geminiSelect) {
     const servers = appConfig.servers || [];
-    const usServers = getUsServers(servers);
     geminiSelect.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "auto-us";
+    autoOpt.textContent = "Авто (лучший рабочий AI-узел)";
+    geminiSelect.appendChild(autoOpt);
 
-    if (usServers.length === 0) {
+    const preferred = servers.filter(s => {
+      const c = countryOf(s).code;
+      const n = (s.name || "").toLowerCase();
+      return c === "US" || n.includes("(ai)") || ["DE", "NL", "FI", "GB", "SE", "BG"].includes(c);
+    });
+    preferred.forEach(s => {
       const opt = document.createElement("option");
-      opt.value = appConfig.activeServerId || "srv_27";
-      opt.textContent = "Авто-поиск US (srv_27)";
+      opt.value = s.id;
+      const co = countryOf(s);
+      opt.textContent = `${co.name} · ${cleanServerName(s.name)}`;
       geminiSelect.appendChild(opt);
-    } else {
-      usServers.forEach(s => {
-        const opt = document.createElement("option");
-        opt.value = s.id;
-        opt.textContent = `[${countryOf(s).code}] ${cleanServerName(s.name)}`;
-        if (s.id === appConfig.geminiServerId) opt.selected = true;
-        geminiSelect.appendChild(opt);
-      });
-    }
+    });
 
-    if (appConfig.geminiServerId) {
-      geminiSelect.value = appConfig.geminiServerId;
-    }
+    geminiSelect.value = appConfig.geminiServerId && Array.from(geminiSelect.options).some(o => o.value === appConfig.geminiServerId)
+      ? appConfig.geminiServerId
+      : "auto-us";
   }
 }
 
 async function selectServer(server) {
   if (!server) return;
+  if (server.id === "auto") {
+    showToast("Подбор быстрого узла...");
+    chrome.runtime.sendMessage({ type: "AUTO_MAIN" }, async (res) => {
+      const stored = await api.storageGet("config");
+      if (stored && stored.config) appConfig = stored.config;
+      liveExitCountry = res && res.exitCountry ? res.exitCountry : null;
+      renderAll();
+      if (res && res.success) {
+        showToast("Подключено: " + cleanServerName(res.server.name));
+        refreshActiveProbe();
+      } else {
+        showToast(res && res.error ? res.error : "Рабочий узел не найден");
+      }
+    });
+    return;
+  }
   const cleanName = cleanServerName(server.name);
   showToast(`Подключение: ${cleanName}...`);
 
   chrome.runtime.sendMessage({ type: "SELECT_SERVER", server: server }, async (res) => {
-    // Refresh from storage: background is the source of truth (it may have rolled back)
     const stored = await api.storageGet("config");
     if (stored && stored.config) appConfig = stored.config;
+    if (res && res.exitCountry) liveExitCountry = res.exitCountry;
     renderAll();
 
     if (res && res.success) {
-      if (res.coreUpdated) {
-        showToast(`Активен: ${cleanName}`);
+      if (res.countryMismatch) {
+        showToast(`${cleanName}: выход ${res.exitCountry || "?"}, ожидался ${res.lockedCountry || "?"}`);
+      } else if (res.coreUpdated) {
+        const cLabel = (res.exitCountry && COUNTRY_NAMES[res.exitCountry]) ? COUNTRY_NAMES[res.exitCountry] : (res.exitCountry || "");
+        showToast(`Активен: ${cleanName}${cLabel ? " · " + cLabel : ""}`);
       } else if (res.message && res.message !== "OK") {
-        showToast(`Ядро: ${res.message}`);
-      } else {
-        showToast(`Выбран в PAC: ${cleanName}`);
+        showToast(res.message);
       }
-      setTimeout(refreshActiveProbe, 2500);
+      setTimeout(refreshActiveProbe, 2000);
     } else {
       const msg = res ? (res.message || res.error) : "Таймаут";
       showToast(msg && msg.length > 60 ? msg.slice(0, 60) + "…" : (msg || "Не удалось переключить"));
       setTimeout(refreshActiveProbe, 1500);
     }
-  });
-}
-
-let countryCheckCache = null;
-let countryPollTimer = null;
-let countryPollActive = false;
-
-async function loadCountryCheckCache() {
-  try {
-    const data = await api.storageGet("countryCheck");
-    countryCheckCache = data.countryCheck || null;
-  } catch(e) {}
-}
-
-function startCountryCheck() {
-  fetch("http://127.0.0.1:10850/check_countries", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ servers: appConfig.servers || [] })
-  }).then(() => pollCountryCheck()).catch(() => {
-    showToast("Служба West Service не запущена");
-  });
-}
-
-function pollCountryCheck() {
-  if (countryPollActive) return;
-  countryPollActive = true;
-  if (countryPollTimer) clearTimeout(countryPollTimer);
-  const tick = () => {
-    fetch("http://127.0.0.1:10850/check_countries", { cache: "no-store" })
-      .then(r => r.json())
-      .then(data => {
-        if (!data || !data.success) return;
-        const prevState = countryCheckCache ? countryCheckCache.state : null;
-        countryCheckCache = data;
-        renderRecommendedTab();
-        if (data.state === "running") {
-          countryPollTimer = setTimeout(tick, 1200);
-        } else {
-          if (data.state === "done") {
-            api.storageSet({ countryCheck: data });
-          }
-          countryPollTimer = null;
-          countryPollActive = false;
-        }
-      })
-      .catch(() => { countryPollTimer = setTimeout(tick, 2000); });
-  };
-  tick();
-}
-
-function renderRecommendedTab() {
-  const list = document.getElementById("recListContainer");
-  const sub = document.getElementById("recSubText");
-  const badge = document.getElementById("recommendedCountBadge");
-  if (!list) return;
-  const data = countryCheckCache;
-
-  if (data && data.state === "running") {
-    const p = data.progress || { done: 0, total: 0 };
-    if (sub) sub.textContent = p.total ? `Честная проверка: ${p.done}/${p.total} узлов...` : "Честная проверка регионов...";
-    if (!(data.results || []).length) {
-      list.innerHTML = `<div class="empty-state">Проверяем реальный трафик и Gemini по каждой стране...</div>`;
-    } else {
-      renderRecList(list, data.results.filter(r => r.full && r.geminiOk), []);
-    }
-    if (badge) badge.textContent = "";
-    return;
-  }
-
-  if (!data || !data.results || !data.results.length) {
-    if (sub) sub.textContent = "Реальный трафик + Gemini + страна выхода — только проверенные регионы";
-    list.innerHTML = `<div class="empty-state">Нажмите «Проверить все» — здесь появятся серверы, где Gemini работает 100%</div>`;
-    if (badge) badge.textContent = "0";
-    return;
-  }
-
-  const full = data.results.filter(r => r.full && r.geminiOk);
-  if (badge) badge.textContent = full.length;
-  const ago = data.finishedAt ? Math.max(0, Math.round((Date.now() / 1000 - data.finishedAt) / 60)) : null;
-  if (sub) sub.textContent = (ago !== null ? `Проверено ${ago} мин назад · ` : "") +
-    `Gemini гарантирован в ${full.length} ${pluralRu(full.length, ["регионе", "регионах", "регионах"])}`;
-  renderRecList(list, full, data.results.filter(r => !r.full));
-}
-
-function renderRecList(list, rows, deadRows) {
-  list.innerHTML = "";
-  if (!rows.length) {
-    list.innerHTML = `<div class="empty-state">Полностью доступных регионов нет — запустите проверку заново</div>`;
-  } else {
-    rows.forEach(r => {
-      const row = document.createElement("div");
-      row.className = "list-row";
-      row.title = "Клик — подключиться к лучшему узлу региона";
-      row.innerHTML = `
-        <span class="iso-badge">${r.code}</span>
-        <span class="list-name">${r.name}</span>
-        ${r.latencyMs !== null && r.latencyMs !== undefined ? `<span class="cr-lat">${r.latencyMs} ms</span>` : ""}
-        <button class="btn btn-ghost btn-xs rec-task-btn" title="Включить режим задач Gemini через этот регион">Задача</button>
-        <span class="cr-gemini ok" title="Gemini открывается через этот регион">${ICONS.check}</span>
-      `;
-      row.onclick = async () => {
-        const srv = (appConfig.servers || []).find(s => s.id === r.bestServerId);
-        if (!srv) {
-          showToast("Узел не найден в подписке — обновите подписку");
-          return;
-        }
-        await selectServer(srv);
-      };
-      const btn = row.querySelector(".rec-task-btn");
-      if (btn) {
-        btn.onclick = (e) => {
-          e.stopPropagation();
-          applyTaskToServer(r);
-        };
-      }
-      list.appendChild(row);
-    });
-  }
-
-  if (deadRows && deadRows.length) {
-    const divider = document.createElement("div");
-    divider.className = "country-divider";
-    divider.textContent = `Недоступные регионы (${deadRows.length})`;
-    list.appendChild(divider);
-    deadRows.forEach(r => {
-      const row = document.createElement("div");
-      row.className = "list-row dead";
-      row.title = r.reason || "Регион недоступен";
-      row.innerHTML = `
-        <span class="iso-badge">${r.code}</span>
-        <span class="list-name">${r.name}</span>
-        <span class="cr-gemini err">${ICONS.x}</span>
-      `;
-      list.appendChild(row);
-    });
-  }
-}
-
-function applyTaskToServer(region) {
-  const srvId = region.bestServerId;
-  chrome.runtime.sendMessage({
-    type: "TOGGLE_GEMINI_US",
-    enabled: true,
-    serverId: srvId
-  }, async (res) => {
-    if (!res || !res.success) {
-      showToast("Не удалось применить режим задач");
-      return;
-    }
-    const stored = await api.storageGet("config");
-    appConfig = stored.config || appConfig;
-    renderAll();
-    showToast(`Задача: Gemini через ${region.name} (проверено)`);
   });
 }
 
@@ -612,31 +537,50 @@ function renderExitLine(data) {
   const dot = document.getElementById("exitDot");
   const txt = document.getElementById("exitText");
   if (!line || !dot || !txt) return;
+
+  if (!appConfig.enabled || appConfig.mode === "direct") {
+    txt.textContent = "Прямое подключение (VPN выключен)";
+    dot.className = "exit-dot";
+    line.style.display = "flex";
+    return;
+  }
+
   if (!data || !data.success) {
     line.style.display = "none";
     return;
   }
+
+  const loc = data.exitCountry;
+  if (loc) liveExitCountry = loc;
+  if (data.usExitCountry) liveUsExitCountry = data.usExitCountry;
+  liveGeminiOk = !!data.geminiOk;
+  updateBadgeAndUI();
+  updateGeminiCard();
+  updateCurrentSiteBar();
+
   const active = appConfig.activeServer || (appConfig.servers || []).find(s => s.id === appConfig.activeServerId);
   const expected = active ? countryOf(active).code : null;
-  const loc = data.exitCountry;
-  const gem = data.geminiOk;
+
   let cls = "ok";
   const parts = [];
   if (!data.active) {
-    parts.push("Трафик не идёт — узел заблокирован");
+    parts.push("Нет трафика через узел — нажмите молнию для автоподбора");
     cls = "err";
   } else if (loc) {
     const match = !expected || expected === "--" || loc === expected;
-    parts.push(`Выход: ${loc}` + (expected && expected !== "--" ? (match ? " · совпадает" : ` · ожидалось ${expected}`) : ""));
+    parts.push(`Выход: ${COUNTRY_NAMES[loc] || loc}` + (expected && expected !== "--" && !match ? ` (выбран ${expected})` : ""));
     cls = match ? "ok" : "warn";
   } else {
-    parts.push("Выход: не определен");
+    parts.push("Выход определяется...");
     cls = "warn";
   }
+
   if (data.active) {
-    parts.push(gem ? "Gemini ok" : (data.geminiBlocked ? "Gemini заблокирован" : "Gemini не открылся"));
-    if (!gem) cls = "warn";
+    const gemLoc = data.usExitCountry ? ` (${data.usExitCountry})` : "";
+    parts.push(data.geminiOk ? `Gemini OK${gemLoc}` : "Gemini недоступен");
+    if (!data.geminiOk) cls = "warn";
   }
+
   txt.textContent = parts.join(" · ");
   dot.className = "exit-dot " + cls;
   line.style.display = "flex";
@@ -645,7 +589,7 @@ function renderExitLine(data) {
 function renderCountryChips() {
   const box = document.getElementById("countryChips");
   if (!box) return;
-  const servers = (appConfig.servers || []).filter(s => !isUnsupportedProto(s));
+  const servers = appConfig.servers || [];
   const map = new Map();
   servers.forEach(s => {
     const co = countryOf(s);
@@ -653,41 +597,74 @@ function renderCountryChips() {
     if (!map.has(co.code)) map.set(co.code, { code: co.code, name: co.name, items: [] });
     map.get(co.code).items.push(s);
   });
+
   const activeCo = (() => {
     const act = servers.find(s => s.id === appConfig.activeServerId) || appConfig.activeServer;
     return act ? countryOf(act).code : null;
   })();
 
   const arr = Array.from(map.values()).sort((a, b) => {
-    const pa = a.items.map(s => serverPings[s.id]).filter(v => typeof v === "number" && v !== null);
-    const pb = b.items.map(s => serverPings[s.id]).filter(v => typeof v === "number" && v !== null);
-    const ma = pa.length ? Math.min(...pa) : 1e9;
-    const mb = pb.length ? Math.min(...pb) : 1e9;
-    if (ma !== mb) return ma - mb;
-    return a.name.localeCompare(b.name);
+    const ia = PRIORITY_COUNTRIES.indexOf(a.code);
+    const ib = PRIORITY_COUNTRIES.indexOf(b.code);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.name.localeCompare(b.name, "ru");
   });
 
   box.innerHTML = "";
   arr.forEach(c => {
     const chip = document.createElement("button");
     chip.className = "country-chip" + (c.code === activeCo ? " active" : "");
-    chip.title = `${c.name} — ${c.items.length} узл. Нажмите, чтобы выбрать лучший`;
+    chip.title = `${c.name} (${c.items.length} узл.) — подключить лучший`;
     const pings = c.items.map(s => serverPings[s.id]).filter(v => typeof v === "number" && v !== null);
     const best = pings.length ? Math.min(...pings) : null;
-    chip.innerHTML = `<span class="chip-iso">${c.code}</span>${best !== null ? `<span class="chip-ping">${best}</span>` : ""}`;
+    chip.innerHTML = `${renderFlagHtml(c.code)}<span class="chip-iso">${escHtml(c.code)}</span>${best !== null ? `<span class="chip-ping">${best}</span>` : ""}`;
     chip.onclick = () => {
-      const alive = c.items.filter(s => serverPings[s.id] !== null);
-      const pool = alive.length ? alive : c.items;
-      const bestSrv = pool.reduce((a, b) => {
+      const alive = c.items.filter(s => serverPings[s.id] !== null && (s.proto || "").toLowerCase() !== "hy2");
+      const pool = alive.length ? alive : c.items.filter(s => (s.proto || "").toLowerCase() !== "hy2");
+      const pickFrom = pool.length ? pool : c.items;
+      const bestSrv = pickFrom.reduce((a, b) => {
+        const aAi = (a.name || "").toLowerCase().includes("(ai)") ? 0 : 1;
+        const bAi = (b.name || "").toLowerCase().includes("(ai)") ? 0 : 1;
         const pa = serverPings[a.id], pb = serverPings[b.id];
-        if (typeof pa !== "number") return b;
-        if (typeof pb !== "number") return a;
-        return pa <= pb ? a : b;
+        if (typeof pa === "number" && typeof pb === "number") {
+          return (pa + aAi * 30) <= (pb + bAi * 30) ? a : b;
+        }
+        if (typeof pa === "number") return a;
+        if (typeof pb === "number") return b;
+        return aAi <= bAi ? a : b;
       });
       selectServer(bestSrv);
     };
     box.appendChild(chip);
   });
+}
+
+function pingPillClass(v) {
+  if (v === null) return { cls: "slow", text: "off" };
+  if (typeof v !== "number") return { cls: "none", text: "--" };
+  if (v < 80) return { cls: "fast", text: v + " ms" };
+  if (v < 220) return { cls: "medium", text: v + " ms" };
+  return { cls: "slow", text: v + " ms" };
+}
+
+function pingPillHtml(id) {
+  const v = serverPings[id];
+  const p = (v === undefined) ? { cls: "none", text: "--" } : pingPillClass(v);
+  return `<span class="ping-pill ${p.cls}" data-ping="${escHtml(id)}">${p.text}</span>`;
+}
+
+function updatePingPills() {
+  const nodes = document.querySelectorAll("[data-ping]");
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    const id = el.getAttribute("data-ping");
+    const v = serverPings[id];
+    const p = (v === undefined) ? { cls: "none", text: "--" } : pingPillClass(v);
+    el.className = "ping-pill " + p.cls;
+    el.textContent = p.text;
+  }
 }
 
 function renderServersList() {
@@ -698,7 +675,7 @@ function renderServersList() {
   const servers = appConfig.servers || [];
   const filtered = search
     ? servers.filter(s =>
-        s.name.toLowerCase().includes(search) ||
+        (s.name || "").toLowerCase().includes(search) ||
         (s.proto && s.proto.toLowerCase().includes(search)) ||
         (s.sni && s.sni.toLowerCase().includes(search)) ||
         (s.host && s.host.toLowerCase().includes(search)) ||
@@ -709,229 +686,187 @@ function renderServersList() {
   container.innerHTML = "";
 
   if (filtered.length === 0) {
-    container.innerHTML = `<div class="empty-state">${search ? "Серверов не найдено" : "Нет серверов"}</div>`;
+    if (!search && servers.length === 0) {
+      container.innerHTML = `
+        <div class="onboard-card">
+          <div class="onboard-title">Подключите VPN-подписку</div>
+          <div class="onboard-desc">Вставьте ссылку подписки (https://...) или ключи vless://, vmess://, trojan://, ss://, hy2://</div>
+          <textarea id="onboardSubInput" rows="3" placeholder="https://... или vless://..."></textarea>
+          <button class="btn btn-primary btn-sm" id="onboardApplyBtn">Подключить</button>
+        </div>
+      `;
+      const obBtn = document.getElementById("onboardApplyBtn");
+      const obInp = document.getElementById("onboardSubInput");
+      if (obBtn && obInp) {
+        obBtn.onclick = () => refreshSubscription(obInp.value);
+      }
+      return;
+    }
+    container.innerHTML = `<div class="empty-state">${search ? "Серверы не найдены" : "Список серверов пуст"}</div>`;
     return;
   }
 
-  const pingOf = (s) => {
-    const v = serverPings[s.id];
-    return typeof v === "number" && v !== null ? v : null;
-  };
-  const isActiveSrv = (s) => s.id === appConfig.activeServerId || (appConfig.activeServer && appConfig.activeServer.id === s.id);
-
-  const sorted = [...filtered].sort((a, b) => {
-    // STABLE order: grouping by country name, then ping. Selecting a server
-    // never reorders the list, so the row stays exactly where it was.
+  const sorted = [{ id: "auto", name: "Авто — лучший рабочий узел", host: "auto", port: 0, proto: "auto" }, ...[...filtered].sort((a, b) => {
     const ca = countryOf(a);
     const cb = countryOf(b);
-    const cc = (ca.name || "").localeCompare(cb.name || "");
+    const ia = PRIORITY_COUNTRIES.indexOf(ca.code);
+    const ib = PRIORITY_COUNTRIES.indexOf(cb.code);
+    if (ia !== -1 && ib !== -1 && ia !== ib) return ia - ib;
+    if (ia !== -1 && ib === -1) return -1;
+    if (ib !== -1 && ia === -1) return 1;
+    const cc = (ca.name || "").localeCompare(cb.name || "", "ru");
     if (cc !== 0) return cc;
-    const aUnsup = isUnsupportedProto(a);
-    const bUnsup = isUnsupportedProto(b);
-    if (aUnsup !== bUnsup) return aUnsup ? 1 : -1;
-    const aOff = serverPings[a.id] === null;
-    const bOff = serverPings[b.id] === null;
-    if (aOff !== bOff) return aOff ? 1 : -1;
-    const pa = pingOf(a);
-    const pb = pingOf(b);
-    if (pa !== null && pb !== null) return pa - pb;
-    if (pa !== null) return -1;
-    if (pb !== null) return 1;
     return (a.name || "").localeCompare(b.name || "");
-  });
+  })];
 
   sorted.forEach(server => {
-      const card = document.createElement("div");
-      const isActive = server.id === appConfig.activeServerId || (appConfig.activeServer && appConfig.activeServer.id === server.id);
-      const isGeminiUs = server.id === appConfig.geminiServerId;
-      const unsupported = isUnsupportedProto(server);
-      card.className = "server-card" + (isActive ? " active" : "") + (isGeminiUs ? " gemini-active" : "") + (unsupported ? " disabled" : "");
+    const card = document.createElement("div");
+    const isAuto = server.id === "auto";
+    const isActive = !isAuto && (server.id === appConfig.activeServerId || (appConfig.activeServer && appConfig.activeServer.id === server.id));
+    card.className = "server-card" + (isActive ? " active" : "");
 
-      const proto = (server.proto || "vless").toLowerCase();
-      const cleanName = cleanServerName(server.name);
+    const proto = (server.proto || "vless").toLowerCase();
+    const cleanName = cleanServerName(server.name);
+    const co = isAuto ? { code: "AUTO", name: "Автоподбор" } : countryOf(server);
+    const pingHtml = isAuto ? '<span class="ping-pill fast">auto</span>' : pingPillHtml(server.id);
+    const isBoundToCurrentTab = !!currentTabDomain && ((appConfig.domainRoutes || {})[currentTabDomain] === server.id);
+    const bindBtnHtml = currentTabDomain && !isLanDomain(currentTabDomain) && !isAuto
+      ? `<button class="btn-icon btn-bind-site${isBoundToCurrentTab ? " bound" : ""}" title="${isBoundToCurrentTab ? "Назначен: " + escHtml(currentTabDomain) : "Привязать: " + escHtml(currentTabDomain)}">${ICONS.target}</button>`
+      : "";
 
-      const pingVal = serverPings[server.id];
-      let pingHtml = `<span class="ping-pill none">--</span>`;
-      if (pingVal !== undefined) {
-        if (pingVal === null) {
-          pingHtml = `<span class="ping-pill slow">offline</span>`;
-        } else if (pingVal < 60) {
-          pingHtml = `<span class="ping-pill fast">${pingVal} ms</span>`;
-        } else if (pingVal < 150) {
-          pingHtml = `<span class="ping-pill medium">${pingVal} ms</span>`;
-        } else {
-          pingHtml = `<span class="ping-pill slow">${pingVal} ms</span>`;
-        }
-      }
-
-      const isUs = server.flag === "🇺🇸" || (server.name && (server.name.includes("USA") || server.name.includes("US ")));
-      const isBoundToCurrentTab = !!currentTabDomain && ((appConfig.domainRoutes || {})[currentTabDomain] === server.id);
-      const bindBtnHtml = currentTabDomain && !isLanDomain(currentTabDomain) && !unsupported
-        ? `<button class="btn-icon btn-bind-site${isBoundToCurrentTab ? " bound" : ""}" title="${isBoundToCurrentTab ? "Назначен: " + currentTabDomain : "Привязать: " + currentTabDomain}">${ICONS.target}</button>`
-        : "";
-
-      const hostInfo = `${server.host}:${server.port}${server.sni ? " · " + server.sni : ""}`;
-      card.innerHTML = `
-        <div class="server-row-main">
-          <span class="iso-badge" title="${countryOf(server).name}">${countryOf(server).code}</span>
-          <span class="server-title" title="${server.name} — ${hostInfo}">${cleanName || "Server"}</span>
-          ${isGeminiUs ? '<span class="proto-badge us">US</span>' : ""}
-          ${pingHtml}
-          <div class="server-actions">
-            ${bindBtnHtml}
-            ${!unsupported && isUs ? `<button class="btn-icon btn-set-gemini" title="Сделать сервером Gemini US">${ICONS.star}</button>` : ""}
-            ${unsupported ? '<span class="proto-badge no-core">нет</span>' : (isActive ? `<span class="active-chip">${ICONS.check}</span>` : "")}
-            <button class="btn-icon btn-copy" title="Копировать конфиг">${ICONS.copy}</button>
-          </div>
+    const hostInfo = isAuto ? "Проверка и выбор быстрого рабочего узла" : `${server.host}:${server.port}${server.sni ? " · " + server.sni : ""}`;
+    card.innerHTML = `
+      <div class="server-row-main">
+        <span title="${escHtml(co.name)}">${renderFlagHtml(co.code)}</span>
+        <span class="server-title" title="${escHtml(cleanName)}">${escHtml(cleanName || "Server")}</span>
+        ${proto === "hy2" ? '<span class="proto-badge">HY2</span>' : ""}
+        ${pingHtml}
+        <div class="server-actions">
+          ${bindBtnHtml}
+          ${isActive ? `<span class="active-chip">${ICONS.check}</span>` : ""}
+          ${!isAuto ? `<button class="btn-icon btn-copy" title="Копировать ключ">${ICONS.copy}</button>` : ""}
         </div>
-      `;
+      </div>
+    `;
 
-      if (unsupported) {
-        card.title = "Ядро Xray не поддерживает Hysteria2 — выберите VLESS / VMess / Trojan / SS узел";
-      } else {
-        card.title = `${hostInfo} · клик — подключиться`;
-        card.onclick = () => {
-          if (!isActive) selectServer(server);
-        };
-      }
+    card.title = hostInfo;
+    card.onclick = () => {
+      if (!isActive || isAuto) selectServer(server);
+    };
 
-      const btnBind = card.querySelector(".btn-bind-site");
-      if (btnBind) {
-        btnBind.onclick = async (e) => {
-          e.stopPropagation();
-          if (!currentTabDomain) return;
-          if (!appConfig.domainRoutes) appConfig.domainRoutes = {};
-          appConfig.domainRoutes[currentTabDomain] = server.id;
-          if (!(appConfig.proxyDomains || []).includes(currentTabDomain)) appConfig.proxyDomains.push(currentTabDomain);
-          appConfig.bypassDomains = (appConfig.bypassDomains || []).filter(d => d !== currentTabDomain);
-          await saveConfig();
-          chrome.runtime.sendMessage({
-            type: "SET_DOMAIN_ROUTE",
-            domain: currentTabDomain,
-            serverId: server.id
-          });
-          showToast(`${currentTabDomain} -> ${cleanName}`);
-          renderAll();
-        };
-      }
+    const btnBind = card.querySelector(".btn-bind-site");
+    if (btnBind) {
+      btnBind.onclick = async (e) => {
+        e.stopPropagation();
+        if (!currentTabDomain) return;
+        if (!appConfig.domainRoutes) appConfig.domainRoutes = {};
+        appConfig.domainRoutes[currentTabDomain] = server.id;
+        if (!(appConfig.proxyDomains || []).includes(currentTabDomain)) appConfig.proxyDomains.push(currentTabDomain);
+        appConfig.bypassDomains = (appConfig.bypassDomains || []).filter(d => d !== currentTabDomain);
+        await saveConfig();
+        chrome.runtime.sendMessage({
+          type: "SET_DOMAIN_ROUTE",
+          domain: currentTabDomain,
+          serverId: server.id
+        });
+        showToast(`${currentTabDomain} -> ${cleanName}`);
+        renderAll();
+      };
+    }
 
-      const btnGemini = card.querySelector(".btn-set-gemini");
-      if (btnGemini) {
-        btnGemini.onclick = async (e) => {
-          e.stopPropagation();
-          appConfig.geminiServerId = server.id;
-          appConfig.geminiUsRouting = true;
-          chrome.runtime.sendMessage({
-            type: "TOGGLE_GEMINI_US",
-            enabled: true,
-            serverId: server.id
-          }, async () => {
-            const data = await api.storageGet("config");
-            appConfig = data.config || appConfig;
-            renderAll();
-            showToast(`Сервер Gemini US: ${cleanName}`);
-          });
-        };
-      }
-
-      card.querySelector(".btn-copy").onclick = async (e) => {
+    const btnCopy = card.querySelector(".btn-copy");
+    if (btnCopy) {
+      btnCopy.onclick = async (e) => {
         e.stopPropagation();
         try {
           await navigator.clipboard.writeText(server.raw);
-          showToast("Конфигурация скопирована");
+          showToast("Ключ скопирован");
         } catch (err) {
           showToast("Ошибка копирования");
         }
       };
+    }
 
-      container.appendChild(card);
-    });
+    container.appendChild(card);
+  });
 
-  // Restore scroll position so selecting a server never jumps the list
   container.scrollTop = prevScroll;
 }
 
 function renderDedicatedRoutesList() {
   const container = document.getElementById("dedicatedListContainer");
   if (!container) return;
-  const search = (document.getElementById("dedicatedSearchInput")?.value || "").trim().toLowerCase();
   const routes = appConfig.domainRoutes || {};
-  const entries = Object.entries(routes);
+  const userEntries = Object.entries(routes).filter(([d]) => !isGeminiSystemDomain(d));
 
   const customBadge = document.getElementById("customServerCount");
-  if (customBadge) customBadge.textContent = entries.length;
-
-  const filtered = search ? entries.filter(([d]) => d.toLowerCase().includes(search)) : entries;
+  if (customBadge) customBadge.textContent = userEntries.length;
 
   container.innerHTML = "";
-  if (filtered.length === 0) {
-    container.innerHTML = `<div style="text-align:center; padding:18px; color:#64748b;">${search ? "Привязок не найдено" : "Нет выделенных привязок сайтов"}</div>`;
-    return;
+  if (userEntries.length === 0) {
+    container.innerHTML = `<div class="empty-state">Нет пользовательских привязок сайтов.<br>Системные домены Gemini уже настроены автоматически.</div>`;
+  } else {
+    const servers = appConfig.servers || [];
+    userEntries.forEach(([domain, serverId]) => {
+      const card = document.createElement("div");
+      card.className = "domain-card";
+      const optionsHtml = buildServerOptionsHtml(serverId, true, true);
+
+      card.innerHTML = `
+        <div class="domain-info">
+          <span class="domain-name" title="${escHtml(domain)}">${escHtml(domain)}</span>
+        </div>
+        <div class="domain-actions">
+          <select class="domain-server-inline-select" data-domain="${escHtml(domain)}">
+            ${optionsHtml}
+          </select>
+          <button class="btn-del-domain" title="Удалить правило">${ICONS.x}</button>
+        </div>
+      `;
+
+      const inlineSelect = card.querySelector(".domain-server-inline-select");
+      if (inlineSelect) {
+        inlineSelect.onchange = async (e) => {
+          const newSid = e.target.value;
+          if (!appConfig.domainRoutes) appConfig.domainRoutes = {};
+          appConfig.domainRoutes[domain] = newSid;
+          if (newSid === "direct") {
+            if (!(appConfig.bypassDomains || []).includes(domain)) appConfig.bypassDomains.push(domain);
+            appConfig.proxyDomains = (appConfig.proxyDomains || []).filter(d => d !== domain);
+          } else {
+            if (!(appConfig.proxyDomains || []).includes(domain)) appConfig.proxyDomains.push(domain);
+            appConfig.bypassDomains = (appConfig.bypassDomains || []).filter(d => d !== domain);
+          }
+          await saveConfig();
+          chrome.runtime.sendMessage({
+            type: "SET_DOMAIN_ROUTE",
+            domain: domain,
+            serverId: newSid
+          });
+          const matched = servers.find(s => s.id === newSid);
+          const sName = matched ? cleanServerName(matched.name) : (newSid === "direct" ? "Напрямую" : newSid);
+          showToast(`${domain} -> ${sName}`);
+          renderAll();
+        };
+      }
+
+      card.querySelector(".btn-del-domain").onclick = () => {
+        chrome.runtime.sendMessage({ type: "REMOVE_DOMAIN_ROUTE", domain: domain }, async () => {
+          delete appConfig.domainRoutes[domain];
+          await api.storageSet({ config: appConfig });
+          renderAll();
+          showToast(`Удалено: ${domain}`);
+        });
+      };
+
+      container.appendChild(card);
+    });
   }
 
-  const servers = appConfig.servers || [];
-
-  filtered.forEach(([domain, serverId]) => {
-    const card = document.createElement("div");
-    card.className = "domain-card";
-
-    const optionsHtml = buildServerOptionsHtml(serverId, false, true);
-
-    card.innerHTML = `
-      <div class="domain-info">
-        <span class="domain-name" title="${domain}">${domain}</span>
-      </div>
-      <div class="domain-actions">
-        <select class="domain-server-inline-select" data-domain="${domain}" title="Сменить сервер для ${domain}">
-          ${optionsHtml}
-        </select>
-        <button class="btn-del-domain" data-domain="${domain}" title="Удалить привязку">${ICONS.x}</button>
-      </div>
-    `;
-
-    const inlineSelect = card.querySelector(".domain-server-inline-select");
-    if (inlineSelect) {
-      inlineSelect.onchange = async (e) => {
-        const newSid = e.target.value;
-        if (!appConfig.domainRoutes) appConfig.domainRoutes = {};
-        appConfig.domainRoutes[domain] = newSid;
-        if (newSid === "direct") {
-          if (!(appConfig.bypassDomains || []).includes(domain)) appConfig.bypassDomains.push(domain);
-          appConfig.proxyDomains = (appConfig.proxyDomains || []).filter(d => d !== domain);
-        } else {
-          if (!(appConfig.proxyDomains || []).includes(domain)) appConfig.proxyDomains.push(domain);
-          appConfig.bypassDomains = (appConfig.bypassDomains || []).filter(d => d !== domain);
-        }
-        await saveConfig();
-        chrome.runtime.sendMessage({
-          type: "SET_DOMAIN_ROUTE",
-          domain: domain,
-          serverId: newSid
-        });
-        const matched = servers.find(s => s.id === newSid);
-        const sName = matched ? cleanServerName(matched.name) : (newSid === 'direct' ? 'Direct' : newSid);
-        showToast(`${domain} -> ${sName}`);
-        renderAll();
-      };
-    }
-
-    card.querySelector(".btn-del-domain").onclick = () => {
-      chrome.runtime.sendMessage({ type: "REMOVE_DOMAIN_ROUTE", domain: domain }, async () => {
-        delete appConfig.domainRoutes[domain];
-        await api.storageSet({ config: appConfig });
-        renderAll();
-        showToast(`Привязка для ${domain} удалена`);
-      });
-    };
-
-    container.appendChild(card);
-  });
-
-  // Populate new dedicated server select
   const select = document.getElementById("newDedicatedServerSelect");
   if (select) {
-    const curVal = select.value || (appConfig.geminiServerId || "srv_27");
-    select.innerHTML = buildServerOptionsHtml(curVal, false, true);
+    const curVal = select.value || "default";
+    select.innerHTML = buildServerOptionsHtml(curVal, true, true);
     select.value = curVal;
   }
 }
@@ -941,7 +876,6 @@ function renderDomainList() {
 
   const proxyContainer = document.getElementById("domainListContainer");
   const bypassContainer = document.getElementById("bypassListContainer");
-
   const pCount = document.getElementById("proxyCount");
   const bCount = document.getElementById("bypassCount");
   if (pCount) pCount.textContent = (appConfig.proxyDomains || []).length;
@@ -953,20 +887,20 @@ function renderDomainList() {
     const filtered = search ? list.filter(d => d.includes(search)) : list;
     proxyContainer.innerHTML = "";
     if (filtered.length === 0) {
-      proxyContainer.innerHTML = `<div style="text-align:center; padding:15px; color:#64748b;">${search ? "Ничего не найдено" : "Список пуст"}</div>`;
+      proxyContainer.innerHTML = `<div class="empty-state">${search ? "Ничего не найдено" : "Список пуст"}</div>`;
     } else {
       filtered.forEach(domain => {
         const row = document.createElement("div");
         row.className = "domain-card";
         row.innerHTML = `
-          <span class="domain-name">${domain}</span>
+          <span class="domain-name">${escHtml(domain)}</span>
           <button class="btn-del-domain" title="Удалить">${ICONS.x}</button>
         `;
         row.querySelector(".btn-del-domain").onclick = async () => {
           appConfig.proxyDomains = appConfig.proxyDomains.filter(d => d !== domain);
           await saveConfig();
           renderAll();
-          showToast(`Удален: ${domain}`);
+          showToast(`Удалён: ${domain}`);
         };
         proxyContainer.appendChild(row);
       });
@@ -979,20 +913,20 @@ function renderDomainList() {
     const filtered = search ? list.filter(d => d.includes(search)) : list;
     bypassContainer.innerHTML = "";
     if (filtered.length === 0) {
-      bypassContainer.innerHTML = `<div style="text-align:center; padding:15px; color:#64748b;">${search ? "Ничего не найдено" : "Список пуст"}</div>`;
+      bypassContainer.innerHTML = `<div class="empty-state">${search ? "Ничего не найдено" : "Список пуст"}</div>`;
     } else {
       filtered.forEach(domain => {
         const row = document.createElement("div");
         row.className = "domain-card";
         row.innerHTML = `
-          <span class="domain-name">${domain}</span>
+          <span class="domain-name">${escHtml(domain)}</span>
           <button class="btn-del-domain" title="Удалить">${ICONS.x}</button>
         `;
         row.querySelector(".btn-del-domain").onclick = async () => {
           appConfig.bypassDomains = appConfig.bypassDomains.filter(d => d !== domain);
           await saveConfig();
           renderAll();
-          showToast(`Удален: ${domain}`);
+          showToast(`Удалён: ${domain}`);
         };
         bypassContainer.appendChild(row);
       });
@@ -1008,27 +942,23 @@ function renderDiagnostics(data) {
   const logsBox = document.getElementById("diagLogsBox");
 
   if (!data) {
-    if (srvCard) { srvCard.textContent = "Не отвечает"; srvCard.className = "diag-card-status err"; }
+    if (srvCard) { srvCard.textContent = "Офлайн"; srvCard.className = "diag-card-status err"; }
     if (xrayCard) { xrayCard.textContent = "Остановлен"; xrayCard.className = "diag-card-status err"; }
     if (usTunnelCard) { usTunnelCard.textContent = "Остановлен"; usTunnelCard.className = "diag-card-status err"; }
     if (recsBox) {
-      recsBox.innerHTML = `
-        <div class="diag-err-title">Служба ядра West Service не запущена</div>
-        <div>1. Ядро стартует автоматически при входе в Windows. Если не стартовало — запустите <code>start_service.vbs</code> в папке расширения.</div>
-        <div>2. Сторонние VPN-клиенты (v2rayN и др.) для работы расширения не нужны.</div>
-      `;
+      recsBox.innerHTML = `<div class="diag-err-title">Служба West Service не отвечает. Запустите start_service.vbs или setup.bat.</div>`;
     }
     return;
   }
 
   if (srvCard) {
-    srvCard.textContent = "Работает · 10850";
+    srvCard.textContent = "Работает";
     srvCard.className = "diag-card-status ok";
   }
 
   if (xrayCard) {
     if (data.xrayCore && data.xrayCore.running) {
-      xrayCard.textContent = `Активен · PID ${data.xrayCore.pid || "-"}`;
+      xrayCard.textContent = "Активен";
       xrayCard.className = "diag-card-status ok";
     } else {
       xrayCard.textContent = "Остановлен";
@@ -1037,30 +967,68 @@ function renderDiagnostics(data) {
   }
 
   if (usTunnelCard) {
-    const usActive = data.xrayCore && data.xrayCore.running;
-    usTunnelCard.textContent = usActive ? `Активен · ${appConfig.usProxyPort || 55553}` : "Ожидает";
-    usTunnelCard.className = usActive ? "diag-card-status ok" : "diag-card-status warn";
+    const usAlive = !!data.usTunnelAlive;
+    usTunnelCard.textContent = usAlive ? "Работает" : "Проверка";
+    usTunnelCard.className = usAlive ? "diag-card-status ok" : "diag-card-status warn";
   }
 
   if (recsBox && data.recommendations) {
-    recsBox.innerHTML = data.recommendations.map((r, i) => `<div>${i + 1}. ${r}</div>`).join("");
+    recsBox.innerHTML = data.recommendations.map(r => `<div>${escHtml(r)}</div>`).join("");
   }
 
   if (logsBox && data.xrayCore && data.xrayCore.logs) {
-    logsBox.textContent = data.xrayCore.logs.length > 0 ? data.xrayCore.logs.join("\n") : "Лог пуст (ошибок нет)";
+    logsBox.textContent = data.xrayCore.logs.length > 0 ? data.xrayCore.logs.join("\n") : "Лог чист.";
   }
 }
 
 function renderSettings() {
-  const yt = document.getElementById("ytShieldToggle");
   const lan = document.getElementById("lanShieldToggle");
   const hfb = document.getElementById("httpFallbackToggle");
   const sub = document.getElementById("subUrlInput");
+  const meta = document.getElementById("subMetaInfo");
 
-  if (yt) yt.checked = appConfig.youtubeDirect !== false;
   if (lan) lan.checked = appConfig.localBypass !== false;
   if (hfb) hfb.checked = appConfig.httpFallback !== false;
-  if (sub) sub.value = appConfig.subscriptionUrl || "";
+  if (sub && document.activeElement !== sub) sub.value = appConfig.subscriptionUrl || "";
+  if (meta) {
+    const cnt = (appConfig.servers || []).length;
+    const info = appConfig.subscriptionInfo || "";
+    meta.textContent = cnt ? (info ? `${info} · ${cnt} узл.` : `${cnt} узл.`) : "Не задана";
+    meta.title = meta.textContent;
+  }
+}
+
+async function refreshSubscription(overrideVal) {
+  const input = document.getElementById("subUrlInput");
+  const rawInput = typeof overrideVal === "string" ? overrideVal.trim() : (input?.value.trim() || "");
+  const subUrl = rawInput || appConfig.subscriptionUrl;
+  if (!subUrl) {
+    showToast("Вставьте ссылку на подписку или ключи");
+    return;
+  }
+  const buttons = [
+    document.getElementById("refreshSubBtn"),
+    document.getElementById("quickRefreshSubBtn"),
+    document.getElementById("onboardApplyBtn")
+  ].filter(Boolean);
+  buttons.forEach(btn => { btn.disabled = true; btn.classList.add("loading"); });
+  chrome.runtime.sendMessage({ type: "FETCH_SUBSCRIPTION", url: subUrl }, async (res) => {
+    buttons.forEach(btn => { btn.disabled = false; btn.classList.remove("loading"); });
+    if (chrome.runtime.lastError) {
+      showToast("Ошибка: " + chrome.runtime.lastError.message);
+      return;
+    }
+    if (res && res.success) {
+      liveExitCountry = null;
+      const data = await api.storageGet("config");
+      appConfig = data.config || appConfig;
+      renderAll();
+      showToast(`Подписка обновлена: ${res.count} узл.`);
+      setTimeout(refreshActiveProbe, 1500);
+    } else {
+      showToast("Ошибка: " + (res ? res.error : "Таймаут"));
+    }
+  });
 }
 
 function renderAll() {
@@ -1070,20 +1038,25 @@ function renderAll() {
   renderCountryChips();
   renderDomainList();
   renderServersList();
-  renderRecommendedTab();
   renderSettings();
 }
 
 function setupEventListeners() {
   document.getElementById("masterToggle")?.addEventListener("change", async (e) => {
     appConfig.enabled = e.target.checked;
+    if (appConfig.enabled && appConfig.mode === "direct") {
+      appConfig.mode = "all";
+    }
     await saveConfig();
-    updateBadgeAndUI();
+    renderAll();
+    if (appConfig.enabled) setTimeout(refreshActiveProbe, 500);
+    else renderExitLine(null);
   });
 
   document.querySelectorAll(".mode-btn").forEach(btn => {
     btn.onclick = async () => {
       appConfig.mode = btn.dataset.mode;
+      appConfig.enabled = true;
       await saveConfig();
       renderAll();
     };
@@ -1092,19 +1065,21 @@ function setupEventListeners() {
   document.querySelectorAll(".tab").forEach(tab => {
     tab.onclick = () => {
       activateTab(tab.dataset.tab);
-      if (tab.dataset.tab === "diagnostics") {
+      if (tab.dataset.tab === "settings") {
         document.getElementById("runDiagBtn")?.click();
       }
     };
   });
 
-  // Current Site Server Dropdown
-  // Current Site Quick Toggle Button (В VPN / В Direct)
   document.getElementById("currentSiteBtn")?.addEventListener("click", async () => {
     if (!currentTabDomain) return;
     if (!appConfig.domainRoutes) appConfig.domainRoutes = {};
     const cur = appConfig.domainRoutes[currentTabDomain];
-    const isCurrentlyVpn = cur !== "direct";
+    const inProxy = (appConfig.proxyDomains || []).some(d => currentTabDomain === d || currentTabDomain.endsWith("." + d));
+    const inBypass = (appConfig.bypassDomains || []).some(d => currentTabDomain === d || currentTabDomain.endsWith("." + d));
+    const isRuZone = /\.(ru|su|xn--p1ai)$/.test(currentTabDomain);
+    const isCurrentlyVpn = cur === "direct" ? false : (cur ? true : (inBypass ? false : (inProxy ? true : (appConfig.mode === "all" && !isRuZone))));
+
     if (isCurrentlyVpn) {
       appConfig.domainRoutes[currentTabDomain] = "direct";
       if (!(appConfig.bypassDomains || []).includes(currentTabDomain)) appConfig.bypassDomains.push(currentTabDomain);
@@ -1123,43 +1098,25 @@ function setupEventListeners() {
     renderAll();
   });
 
-  // Quick Gemini button on current site
-  document.getElementById("geminiSiteQuickBtn")?.addEventListener("click", () => {
-    if (!currentTabDomain) return;
-    const usSrv = appConfig.geminiServerId || "srv_27";
-    chrome.runtime.sendMessage({
-      type: "SET_DOMAIN_ROUTE",
-      domain: currentTabDomain,
-      serverId: usSrv
-    }, async () => {
-      appConfig.domainRoutes[currentTabDomain] = usSrv;
-      await api.storageSet({ config: appConfig });
-      renderAll();
-      showToast(`${currentTabDomain} привязан к серверу США!`);
-    });
-  });
-
-  // Gemini Card Toggle
   document.getElementById("geminiToggle")?.addEventListener("change", (e) => {
     const isEnabled = e.target.checked;
     chrome.runtime.sendMessage({
       type: "TOGGLE_GEMINI_US",
       enabled: isEnabled,
-      serverId: appConfig.geminiServerId
-    }, async (res) => {
+      serverId: appConfig.geminiServerId || "auto-us"
+    }, async () => {
       appConfig.geminiUsRouting = isEnabled;
       const data = await api.storageGet("config");
       appConfig = data.config || appConfig;
       renderAll();
-      showToast(isEnabled ? "Режим задач Gemini (США) включен" : "Режим Gemini отключен");
+      showToast(isEnabled ? "Gemini-туннель включён" : "Gemini переведён на основной сервер");
     });
   });
 
-  // Gemini Server Select
   document.getElementById("geminiServerSelect")?.addEventListener("change", (e) => {
     const newUsId = e.target.value;
     appConfig.geminiServerId = newUsId;
-    if (appConfig.geminiUsRouting) {
+    if (appConfig.geminiUsRouting !== false) {
       chrome.runtime.sendMessage({
         type: "TOGGLE_GEMINI_US",
         enabled: true,
@@ -1168,23 +1125,17 @@ function setupEventListeners() {
         const data = await api.storageGet("config");
         appConfig = data.config || appConfig;
         renderAll();
-        showToast("Сервер США для Gemini обновлен");
+        showToast("Узел для Gemini обновлён");
+        setTimeout(refreshActiveProbe, 1800);
       });
     } else {
       saveConfig();
     }
   });
 
-  // Routing Subtabs
-  document.getElementById("subTabDedicated")?.addEventListener("click", () => {
-    switchRoutingSubtab("dedicated");
-  });
-  document.getElementById("subTabProxy")?.addEventListener("click", () => {
-    switchRoutingSubtab("proxy");
-  });
-  document.getElementById("subTabBypass")?.addEventListener("click", () => {
-    switchRoutingSubtab("bypass");
-  });
+  document.getElementById("subTabDedicated")?.addEventListener("click", () => switchRoutingSubtab("dedicated"));
+  document.getElementById("subTabProxy")?.addEventListener("click", () => switchRoutingSubtab("proxy"));
+  document.getElementById("subTabBypass")?.addEventListener("click", () => switchRoutingSubtab("bypass"));
 
   function switchRoutingSubtab(sub) {
     currentDomainSubTab = sub;
@@ -1202,7 +1153,6 @@ function setupEventListeners() {
     }
   }
 
-  // Add Dedicated Domain Route
   document.getElementById("addDedicatedRouteBtn")?.addEventListener("click", () => {
     const input = document.getElementById("newDedicatedDomainInput");
     const serverSelect = document.getElementById("newDedicatedServerSelect");
@@ -1213,11 +1163,7 @@ function setupEventListeners() {
       showToast("Некорректный домен");
       return;
     }
-    const serverId = serverSelect?.value;
-    if (!serverId) {
-      showToast("Выберите сервер");
-      return;
-    }
+    const serverId = serverSelect?.value || "default";
 
     chrome.runtime.sendMessage({
       type: "SET_DOMAIN_ROUTE",
@@ -1236,26 +1182,10 @@ function setupEventListeners() {
       input.value = "";
       await api.storageSet({ config: appConfig });
       renderAll();
-      showToast(`Сайт ${domain} привязан`);
+      showToast(`Правило добавлено: ${domain}`);
     });
   });
 
-  document.getElementById("clearCustomRoutesBtn")?.addEventListener("click", async () => {
-    appConfig.domainRoutes = {};
-    await saveConfig();
-    chrome.runtime.sendMessage({ type: "APPLY_PROXY" });
-    try {
-      await fetch("http://127.0.0.1:10850/set_domain_routes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ domainRoutes: {} })
-      });
-    } catch(e) {}
-    renderAll();
-    showToast("Пользовательские привязки сброшены");
-  });
-
-  // Add General Proxy Domain
   document.getElementById("addDomainBtn")?.addEventListener("click", async () => {
     const input = document.getElementById("newDomainInput");
     const rawVal = input?.value.trim();
@@ -1265,9 +1195,7 @@ function setupEventListeners() {
       showToast("Некорректный домен");
       return;
     }
-    if (!(appConfig.proxyDomains || []).includes(domain)) {
-      appConfig.proxyDomains.unshift(domain);
-    }
+    if (!(appConfig.proxyDomains || []).includes(domain)) appConfig.proxyDomains.unshift(domain);
     appConfig.bypassDomains = (appConfig.bypassDomains || []).filter(d => d !== domain);
     input.value = "";
     await saveConfig();
@@ -1275,7 +1203,6 @@ function setupEventListeners() {
     showToast(`В VPN: ${domain}`);
   });
 
-  // Add Bypass Domain
   document.getElementById("addBypassDomainBtn")?.addEventListener("click", async () => {
     const input = document.getElementById("newBypassDomainInput");
     const rawVal = input?.value.trim();
@@ -1285,22 +1212,17 @@ function setupEventListeners() {
       showToast("Некорректный домен");
       return;
     }
-    if (!(appConfig.bypassDomains || []).includes(domain)) {
-      appConfig.bypassDomains.unshift(domain);
-    }
+    if (!(appConfig.bypassDomains || []).includes(domain)) appConfig.bypassDomains.unshift(domain);
     appConfig.proxyDomains = (appConfig.proxyDomains || []).filter(d => d !== domain);
     input.value = "";
     await saveConfig();
     renderAll();
-    showToast(`В Direct: ${domain}`);
+    showToast(`Напрямую: ${domain}`);
   });
 
-  // Search Inputs
-  document.getElementById("dedicatedSearchInput")?.addEventListener("input", () => renderDedicatedRoutesList());
   document.getElementById("domainSearchInput")?.addEventListener("input", () => renderDomainList());
   document.getElementById("bypassSearchInput")?.addEventListener("input", () => renderDomainList());
 
-  // Subscription Refresh
   const subUrlInput = document.getElementById("subUrlInput");
   if (subUrlInput) {
     subUrlInput.onchange = async (e) => {
@@ -1309,31 +1231,22 @@ function setupEventListeners() {
     };
   }
 
-  document.getElementById("refreshSubBtn")?.addEventListener("click", () => {
-    const subUrl = (subUrlInput?.value.trim()) || appConfig.subscriptionUrl;
-    if (!subUrl) {
-      showToast("Введите ссылку на подписку");
-      return;
-    }
-    const btn = document.getElementById("refreshSubBtn");
-    if (btn) {
-      btn.disabled = true;
-      btn.classList.add("loading");
-    }
-    chrome.runtime.sendMessage({ type: "FETCH_SUBSCRIPTION", url: subUrl }, async (res) => {
-      if (btn) {
-        btn.disabled = false;
-        btn.classList.remove("loading");
-      }
+  document.getElementById("refreshSubBtn")?.addEventListener("click", () => refreshSubscription());
+  document.getElementById("quickRefreshSubBtn")?.addEventListener("click", () => refreshSubscription());
+  document.getElementById("clearSubBtn")?.addEventListener("click", () => {
+    chrome.runtime.sendMessage({ type: "CLEAR_SUBSCRIPTION" }, async (res) => {
       if (res && res.success) {
+        liveExitCountry = null;
         const data = await api.storageGet("config");
         appConfig = data.config || appConfig;
         renderAll();
-        showToast(`Успешно! Серверов: ${res.count}`);
-      } else {
-        showToast("Ошибка: " + (res ? res.error : "Таймаут"));
+        showToast("Подписка очищена");
       }
     });
+  });
+
+  document.getElementById("autoMainBtn")?.addEventListener("click", () => {
+    selectServer({ id: "auto" });
   });
 
   document.getElementById("reconnectBtn")?.addEventListener("click", () => {
@@ -1347,9 +1260,24 @@ function setupEventListeners() {
 
   document.getElementById("serverSearchInput")?.addEventListener("input", () => renderServersList());
 
-  document.getElementById("recCheckBtn")?.addEventListener("click", () => startCountryCheck());
+  document.getElementById("autoGeminiBtn")?.addEventListener("click", () => {
+    const btn = document.getElementById("autoGeminiBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Поиск..."; }
+    chrome.runtime.sendMessage({ type: "AUTO_GEMINI" }, async (res) => {
+      if (btn) { btn.disabled = false; btn.textContent = "Авто"; }
+      if (res && res.success) {
+        const data = await api.storageGet("config");
+        appConfig = data.config || appConfig;
+        if (res.exitCountry) liveUsExitCountry = res.exitCountry;
+        renderAll();
+        showToast("Gemini готов: " + cleanServerName(res.server ? res.server.name : "OK"));
+        setTimeout(refreshActiveProbe, 1200);
+      } else {
+        showToast(res && res.error ? res.error : "Рабочий узел Gemini не найден");
+      }
+    });
+  });
 
-  // PING ALL ACTION (diagnostics only — never switches server)
   document.getElementById("pingAllBtn")?.addEventListener("click", () => {
     const btn = document.getElementById("pingAllBtn");
     if (btn) {
@@ -1366,15 +1294,15 @@ function setupEventListeners() {
       }
       if (res && res.success && res.results) {
         serverPings = res.results;
-        renderServersList();
-        showToast("Пинг обновлен");
+        updatePingPills();
+        renderCountryChips();
+        showToast("Пинг обновлён");
       } else {
         showToast("Служба ядра не ответила");
       }
     });
   });
 
-  // DIAGNOSTICS ACTION
   document.getElementById("runDiagBtn")?.addEventListener("click", () => {
     const btn = document.getElementById("runDiagBtn");
     if (btn) {
@@ -1390,10 +1318,6 @@ function setupEventListeners() {
     });
   });
 
-  document.getElementById("ytShieldToggle")?.addEventListener("change", async (e) => {
-    appConfig.youtubeDirect = e.target.checked;
-    await saveConfig();
-  });
   document.getElementById("lanShieldToggle")?.addEventListener("change", async (e) => {
     appConfig.localBypass = e.target.checked;
     await saveConfig();
@@ -1408,10 +1332,14 @@ async function init() {
   const data = await api.storageGet("config");
   appConfig = data.config ? { ...DEFAULT_CONFIG, ...data.config } : JSON.parse(JSON.stringify(DEFAULT_CONFIG));
 
+  if (appConfig.mode === "direct") {
+    appConfig.enabled = false;
+    appConfig.mode = "all";
+  }
   if (!appConfig.servers || appConfig.servers.length === 0) {
     appConfig.servers = DEFAULT_CONFIG.servers;
   }
-  if (!appConfig.activeServer) {
+  if (!appConfig.activeServer && appConfig.servers.length) {
     appConfig.activeServer = appConfig.servers[0];
     appConfig.activeServerId = appConfig.servers[0]?.id;
   }
@@ -1422,19 +1350,25 @@ async function init() {
   try {
     const tabs = await api.tabsQuery({ active: true, currentWindow: true });
     if (tabs && tabs[0] && tabs[0].url) {
-      currentTabDomain = cleanDomain(tabs[0].url);
+      const u = new URL(tabs[0].url);
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        currentTabDomain = cleanDomain(u.hostname);
+      }
     }
-  } catch(e) {}
+  } catch (e) {}
 
   setupEventListeners();
   await loadUiState();
   setupExpand();
   renderAll();
-  if (uiState.tab && uiState.tab !== "servers") activateTab(uiState.tab, false);
-  ["serversListContainer", "recListContainer", "dedicatedListContainer"].forEach(id => {
+  if (uiState.tab && uiState.tab !== "servers") {
+    activateTab(uiState.tab, false);
+    if (uiState.tab === "settings") document.getElementById("runDiagBtn")?.click();
+  }
+
+  ["serversListContainer", "dedicatedListContainer"].forEach(id => {
     document.getElementById(id)?.addEventListener("scroll", () => {
       if (id === "serversListContainer") uiState.scroll.servers = document.getElementById(id).scrollTop;
-      else if (id === "recListContainer") uiState.scroll.recommended = document.getElementById(id).scrollTop;
       else uiState.scroll.dedicated = document.getElementById(id).scrollTop;
       clearTimeout(window.__scrollTimer);
       window.__scrollTimer = setTimeout(saveUiState, 300);
@@ -1442,36 +1376,81 @@ async function init() {
   });
 
   const checkCore = () => {
-    chrome.runtime.sendMessage({ type: "CHECK_CORE" }, (res) => {
+    chrome.runtime.sendMessage({ type: "CHECK_CORE" }, async (res) => {
       if (chrome.runtime.lastError || !res) return;
-      if (res.reconnecting) {
+      if (res.exitCountry && res.exitCountry !== liveExitCountry) {
+        liveExitCountry = res.exitCountry;
+      }
+      if (!res.online) {
         updateCoreStatus("off");
+      } else if (res.failoverActive) {
+        updateCoreStatus("wait", "Поиск узла...");
       } else if (!res.xrayRunning) {
         updateCoreStatus("wait");
+      } else if (res.activeServer && res.activeServer.id !== appConfig.activeServerId) {
+        appConfig.activeServer = res.activeServer;
+        appConfig.activeServerId = res.activeServer.id;
+        updateCoreStatus("ok");
+        updateBadgeAndUI();
+        renderCountryChips();
+        renderServersList();
       } else {
         updateCoreStatus("ok");
       }
-      // No auto-sync: the user's chosen server is authoritative and never overwritten.
+
+      if ((appConfig.servers || []).length === 0 && res.online) {
+        try {
+          const sr = await fetch("http://127.0.0.1:10850/servers", { cache: "no-store" });
+          if (sr.ok) {
+            const sd = await sr.json();
+            if (sd.success && Array.isArray(sd.servers) && sd.servers.length > 0) {
+              appConfig.servers = sd.servers;
+              if (sd.subscriptionUrl) appConfig.subscriptionUrl = sd.subscriptionUrl;
+              if (sd.subInfo) appConfig.subscriptionInfo = sd.subInfo;
+              if (res.activeServer) {
+                appConfig.activeServer = res.activeServer;
+                appConfig.activeServerId = res.activeServer.id;
+              }
+              await api.storageSet({ config: appConfig });
+              renderAll();
+            }
+          }
+        } catch (e) {}
+      }
     });
   };
   checkCore();
-  setInterval(checkCore, 30000);
+  setInterval(checkCore, 25000);
 
-  await loadCountryCheckCache();
-  renderRecommendedTab();
   refreshActiveProbe();
   setInterval(refreshActiveProbe, 60000);
 
-  const visibleToPing = (appConfig.servers || []).filter(s => !isUnsupportedProto(s)).slice(0, 30);
-  chrome.runtime.sendMessage({ type: "PING_SERVERS", servers: visibleToPing }, (res) => {
-    if (res && res.success && res.results) {
-      Object.assign(serverPings, res.results);
+  if (chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !changes.config || !changes.config.newValue) return;
+      appConfig = { ...DEFAULT_CONFIG, ...changes.config.newValue };
+      updateBadgeAndUI();
+      updateCurrentSiteBar();
+      renderCountryChips();
       renderServersList();
-      const pingEl = document.getElementById("activeServerPing");
-      const activePing = serverPings[appConfig.activeServerId];
-      if (pingEl && activePing) pingEl.textContent = `${activePing} ms`;
-    }
-  });
+      renderDomainList();
+      updateGeminiCard();
+    });
+  }
+
+  const visibleToPing = (appConfig.servers || []).slice(0, 35);
+  if (visibleToPing.length > 0) {
+    chrome.runtime.sendMessage({ type: "PING_SERVERS", servers: visibleToPing }, (res) => {
+      if (res && res.success && res.results) {
+        Object.assign(serverPings, res.results);
+        updatePingPills();
+        renderCountryChips();
+        const pingEl = document.getElementById("activeServerPing");
+        const activePing = serverPings[appConfig.activeServerId];
+        if (pingEl && typeof activePing === "number") pingEl.textContent = `${activePing} ms`;
+      }
+    });
+  }
 }
 
 document.addEventListener("DOMContentLoaded", init);

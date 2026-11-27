@@ -13,15 +13,15 @@
       <div class="brand">
         <div class="brand-mark">W</div>
         <div class="brand-text">
-          <span class="brand-title">West Client</span>
-          <span class="brand-sub"><span class="core-dot" id="coreStatusDot"></span><span id="coreStatusText">West Core</span></span>
+          <span class="brand-title">West VPN</span>
+          <span class="brand-sub"><span class="core-dot" id="coreStatusDot"></span><span id="coreStatusText">Проверка...</span></span>
         </div>
       </div>
       <div class="header-actions">
-        <button class="btn-icon" id="expandBtn" title="Развернуть на весь экран">
+        <button class="btn-icon" id="expandBtn" title="Открыть на всю вкладку">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
         </button>
-        <label class="switch" title="Включить / выключить">
+        <label class="switch" title="Включить или выключить VPN в браузере">
           <input type="checkbox" id="masterToggle" checked>
           <span class="slider"></span>
         </label>
@@ -30,7 +30,7 @@
 
     <section class="hero-card">
       <div class="hero-main">
-        <div class="hero-iso" id="activeServerFlag">--</div>
+        <div class="hero-flag" id="activeServerFlag">--</div>
         <div class="hero-info">
           <div class="hero-country" id="activeCountryName">Страна</div>
           <div class="hero-server" id="activeServerHeader" title="Активный сервер">Загрузка...</div>
@@ -42,7 +42,10 @@
       </div>
       <div class="hero-side">
         <span class="hero-ping" id="activeServerPing"></span>
-        <button class="btn-icon" id="reconnectBtn" title="Переподключить туннель (рестарт ядра)">
+        <button class="btn-icon" id="autoMainBtn" title="Автоподбор сервера">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        </button>
+        <button class="btn-icon" id="reconnectBtn" title="Обновить соединение">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
         </button>
       </div>
@@ -51,82 +54,70 @@
     <section class="site-bar">
       <div class="site-main-row">
         <div class="site-info">
-          <span class="site-domain" id="currentDomain" title="Текущий сайт">Сайт</span>
+          <span class="site-domain" id="currentDomain" title="Текущая вкладка">Сайт</span>
           <span class="site-status" id="currentSiteStatus">Direct</span>
         </div>
         <div class="site-actions">
           <button class="btn btn-ghost btn-xs" id="currentSiteBtn">В VPN</button>
-          <button class="btn btn-ghost btn-xs" id="geminiSiteQuickBtn" style="display:none;" title="Привязать сайт к серверу Gemini">US</button>
         </div>
       </div>
     </section>
 
     <nav class="mode-selector">
-      <button class="mode-btn active" data-mode="smart" id="modeSmartBtn">Умный PAC</button>
-      <button class="mode-btn" data-mode="all" id="modeAllBtn">Весь трафик</button>
-      <button class="mode-btn" data-mode="direct" id="modeDirectBtn">Отключен</button>
+      <button class="mode-btn active" data-mode="all" id="modeAllBtn">Всё кроме РФ</button>
+      <button class="mode-btn" data-mode="smart" id="modeSmartBtn">Только список</button>
     </nav>
 
     <nav class="tabs">
-      <button class="tab active" data-tab="servers">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>
-        Серверы <span class="tab-count" id="serversCountBadge">0</span>
-      </button>
-      <button class="tab" data-tab="recommended">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
-        Gemini <span class="tab-count" id="recommendedCountBadge">0</span>
-      </button>
-      <button class="tab" data-tab="routing">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
-        Маршруты <span class="tab-count" id="domainRulesCountBadge">0</span>
-      </button>
-      <button class="tab" data-tab="diagnostics">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-        Сеть
-      </button>
-      <button class="tab" data-tab="settings">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
-        Настройки
-      </button>
+      <button class="tab active" data-tab="servers">Серверы <span class="tab-badge" id="serversCountBadge">0</span></button>
+      <button class="tab" data-tab="routing">Сайты и AI</button>
+      <button class="tab" data-tab="settings">Настройки</button>
     </nav>
 
     <section class="pane active" id="tab-servers">
       <div class="filter-row">
         <div class="search-box">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-          <input type="text" id="serverSearchInput" placeholder="Страна или сервер">
+          <input type="text" id="serverSearchInput" placeholder="Поиск страны или сервера">
         </div>
-        <button class="btn btn-ghost btn-xs" id="pingAllBtn" title="Проверить пинг всех узлов">Пинг</button>
+        <button class="btn-icon" id="quickRefreshSubBtn" title="Обновить подписку" aria-label="Обновить подписку">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+        <button class="btn btn-ghost btn-xs" id="pingAllBtn" title="Проверить пинг">Пинг</button>
       </div>
       <div class="country-chips" id="countryChips"></div>
       <div class="servers-list" id="serversListContainer"></div>
     </section>
 
-    <section class="pane" id="tab-recommended">
-      <div class="rec-header-row">
-        <span class="rec-title">Gemini работает — проверено</span>
-        <button class="btn btn-primary btn-xs" id="recCheckBtn">Проверить все</button>
-      </div>
-      <div class="rec-sub" id="recSubText">Реальный трафик + Gemini + страна выхода — только проверенные регионы</div>
-      <div class="rec-list" id="recListContainer"></div>
-    </section>
-
     <section class="pane" id="tab-routing">
+      <div class="settings-card compact-card">
+        <div class="settings-card-head">
+          <div class="setting-info">
+            <div class="setting-name">Google Gemini и AI</div>
+            <div class="setting-desc" id="geminiTunnelDesc">Автоподбор узла для AI</div>
+          </div>
+          <label class="switch switch-sm" title="Туннель для Gemini и Google AI">
+            <input type="checkbox" id="geminiToggle" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="gemini-controls-row">
+          <select id="geminiServerSelect" class="gemini-select"></select>
+          <button class="btn btn-ghost btn-xs" id="autoGeminiBtn" title="Найти быстрый узел для Gemini">Авто</button>
+        </div>
+      </div>
+
       <div class="routing-subtabs">
-        <button class="route-subtab active" id="subTabDedicated">Выделенные <span id="customServerCount">0</span></button>
+        <button class="route-subtab active" id="subTabDedicated">Свои правила <span id="customServerCount">0</span></button>
         <button class="route-subtab" id="subTabProxy">В VPN <span id="proxyCount">0</span></button>
-        <button class="route-subtab" id="subTabBypass">В Direct <span id="bypassCount">0</span></button>
+        <button class="route-subtab" id="subTabBypass">Напрямую <span id="bypassCount">0</span></button>
       </div>
 
       <div class="routing-subpane active" id="subpaneDedicated">
         <div class="add-domain-box">
-          <input type="text" id="newDedicatedDomainInput" placeholder="Домен (gemini.google.com)">
+          <input type="text" id="newDedicatedDomainInput" placeholder="Домен (example.com)">
           <select id="newDedicatedServerSelect"></select>
-          <button class="btn btn-primary btn-sm btn-add" id="addDedicatedRouteBtn" title="Добавить привязку">+</button>
-        </div>
-        <div class="filter-mini-row">
-          <input type="text" class="search-mini" id="dedicatedSearchInput" placeholder="Поиск привязок">
-          <button class="btn btn-ghost btn-xs" id="clearCustomRoutesBtn">Сброс</button>
+          <button class="btn btn-primary btn-sm btn-add" id="addDedicatedRouteBtn" title="Добавить правило">+</button>
         </div>
         <div class="domain-list" id="dedicatedListContainer"></div>
       </div>
@@ -137,97 +128,80 @@
           <button class="btn btn-primary btn-sm btn-add" id="addDomainBtn" title="Добавить">+</button>
         </div>
         <div class="filter-mini-row">
-          <input type="text" class="search-mini" id="domainSearchInput" placeholder="Поиск">
+          <input type="text" class="search-mini" id="domainSearchInput" placeholder="Поиск по списку">
         </div>
         <div class="domain-list" id="domainListContainer"></div>
       </div>
 
       <div class="routing-subpane" id="subpaneBypass">
         <div class="add-domain-box">
-          <input type="text" id="newBypassDomainInput" placeholder="Прямой доступ (yandex.ru)">
+          <input type="text" id="newBypassDomainInput" placeholder="Всегда напрямую (site.ru)">
           <button class="btn btn-primary btn-sm btn-add" id="addBypassDomainBtn" title="Добавить">+</button>
         </div>
         <div class="filter-mini-row">
-          <input type="text" class="search-mini" id="bypassSearchInput" placeholder="Поиск">
+          <input type="text" class="search-mini" id="bypassSearchInput" placeholder="Поиск по списку">
         </div>
         <div class="domain-list" id="bypassListContainer"></div>
       </div>
     </section>
 
-    <section class="pane" id="tab-diagnostics">
-      <div class="diag-header-row">
-        <span class="diag-title">Состояние узлов</span>
-        <button class="btn btn-primary btn-xs" id="runDiagBtn">Проверить</button>
-      </div>
-      <div class="diag-cards-grid">
-        <div class="diag-card">
-          <span class="diag-card-title">West Service · 10850</span>
-          <span class="diag-card-status" id="diagServiceStatus">Проверка...</span>
-        </div>
-        <div class="diag-card">
-          <span class="diag-card-title">Xray Core · 55551</span>
-          <span class="diag-card-status" id="diagXrayStatus">Проверка...</span>
-        </div>
-        <div class="diag-card">
-          <span class="diag-card-title">Gemini US · 55553</span>
-          <span class="diag-card-status" id="diagUsTunnelStatus">Проверка...</span>
-        </div>
-      </div>
-      <div class="diag-section-title">Рекомендации</div>
-      <div class="diag-recs-box" id="diagRecsBox">Нажмите «Проверить» для анализа.</div>
-      <div class="diag-section-title">Лог ядра</div>
-      <div class="diag-logs-box" id="diagLogsBox">Лог ядра чист.</div>
-    </section>
-
     <section class="pane" id="tab-settings">
       <div class="settings-card">
-        <div class="settings-title">Подписка</div>
-        <div class="sub-row">
-          <input type="text" id="subUrlInput" placeholder="Ссылка на подписку (vless / ss / vmess)">
-          <button class="btn btn-primary btn-sm" id="refreshSubBtn">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-            Обновить
-          </button>
-        </div>
-      </div>
-
-      <div class="settings-card">
         <div class="settings-card-head">
-          <div class="setting-name">Туннель US для Gemini</div>
-          <label class="switch switch-sm" title="Выделенный узел США для Gemini">
-            <input type="checkbox" id="geminiToggle" checked>
-            <span class="slider"></span>
-          </label>
+          <div class="settings-title">Подписка и ключи</div>
+          <span class="sub-meta" id="subMetaInfo"></span>
         </div>
-        <div class="setting-desc">gemini.google.com и режим задач идут через выбранный узел</div>
-        <div class="gemini-controls-row">
-          <select id="geminiServerSelect" class="gemini-select"></select>
+        <div class="sub-col">
+          <textarea id="subUrlInput" rows="2" placeholder="Ссылка https://... или ключи vless:// / vmess:// / trojan:// / ss:// / hy2://"></textarea>
+          <div class="sub-actions-row">
+            <button class="btn btn-primary btn-sm" id="refreshSubBtn">Применить и обновить</button>
+            <button class="btn btn-ghost btn-sm" id="clearSubBtn" title="Очистить подписку">Очистить</button>
+          </div>
         </div>
       </div>
 
       <div class="settings-card">
-        <div class="settings-title">Маршрутизация</div>
+        <div class="settings-title">Сеть</div>
         <label class="setting-row">
           <div class="setting-info">
-            <div class="setting-name">YouTube Direct (zapret)</div>
-            <div class="setting-desc">YouTube напрямую, на полной скорости</div>
-          </div>
-          <input type="checkbox" id="ytShieldToggle" checked>
-        </label>
-        <label class="setting-row">
-          <div class="setting-info">
-            <div class="setting-name">Обход Localhost & LAN</div>
-            <div class="setting-desc">127.0.0.1 и 192.168.* всегда напрямую</div>
+            <div class="setting-name">Локальная сеть напрямую</div>
+            <div class="setting-desc">127.0.0.1 и 192.168.* без VPN</div>
           </div>
           <input type="checkbox" id="lanShieldToggle" checked>
         </label>
         <label class="setting-row">
           <div class="setting-info">
-            <div class="setting-name">HTTP Fallback</div>
-            <div class="setting-desc">HTTP-порт 55552 при сбое SOCKS5</div>
+            <div class="setting-name">HTTP-резерв (порт 55552)</div>
+            <div class="setting-desc">Резервный прокси при сбое SOCKS5</div>
           </div>
           <input type="checkbox" id="httpFallbackToggle" checked>
         </label>
+      </div>
+
+      <div class="settings-card">
+        <div class="settings-card-head">
+          <div class="settings-title">Проверка и лог</div>
+          <button class="btn btn-ghost btn-xs" id="runDiagBtn">Проверить</button>
+        </div>
+        <div class="diag-cards-grid">
+          <div class="diag-card">
+            <span class="diag-card-title">Служба · 10850</span>
+            <span class="diag-card-status" id="diagServiceStatus">--</span>
+          </div>
+          <div class="diag-card">
+            <span class="diag-card-title">Туннель · 55551</span>
+            <span class="diag-card-status" id="diagXrayStatus">--</span>
+          </div>
+          <div class="diag-card">
+            <span class="diag-card-title">Gemini · 55553</span>
+            <span class="diag-card-status" id="diagUsTunnelStatus">--</span>
+          </div>
+        </div>
+        <div class="diag-recs-box" id="diagRecsBox"></div>
+        <details class="diag-details">
+          <summary>Лог ядра</summary>
+          <div class="diag-logs-box" id="diagLogsBox">Нажмите «Проверить».</div>
+        </details>
       </div>
     </section>
 

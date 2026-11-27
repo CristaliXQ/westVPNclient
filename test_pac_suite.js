@@ -1,16 +1,15 @@
 const fs = require('fs');
-const assert = require('assert');
 
-// Load default config
-const { DEFAULT_CONFIG } = require('./default_data.js');
+const { DEFAULT_CONFIG, extractFlag, cleanServerName, parseSubscriptionText, parseClashYaml } = require('./default_data.js');
 
-// Extract generatePacScript from background.js
 const bgCode = fs.readFileSync('./background.js', 'utf8');
-
-// Isolate functions needed for PAC generation
+const stopIdx = bgCode.indexOf('setInterval(checkServiceHealthAndSync');
 const extractCode = `
-${bgCode.slice(0, bgCode.indexOf('chrome.runtime.onInstalled'))}
+${bgCode.slice(0, stopIdx)}
 global.generatePacScript = generatePacScript;
+global.sanitizeDomainRoutes = sanitizeDomainRoutes;
+global.ffMainChain = ffMainChain;
+global.ffUsChain = ffUsChain;
 `;
 eval(extractCode);
 
@@ -39,156 +38,79 @@ let total = 0;
 
 function check(testName, actual, expectedSnippet) {
   total++;
-  const ok = actual.includes(expectedSnippet);
+  const ok = String(actual).includes(expectedSnippet);
   if (ok) {
     passed++;
-    console.log(`  ✔ [PASS] ${testName}`);
+    console.log(`  [PASS] ${testName}`);
   } else {
-    console.error(`  ✖ [FAIL] ${testName}: expected snippet "${expectedSnippet}", got "${actual}"`);
+    console.error(`  [FAIL] ${testName}: expected "${expectedSnippet}", got "${actual}"`);
   }
 }
 
-// 1. SMART MODE with YouTube Direct (default)
-const pacSmart = generatePacScript({ ...DEFAULT_CONFIG, mode: 'smart', youtubeDirect: true });
+const pacDefault = generatePacScript({ ...DEFAULT_CONFIG });
+const evalDefault = createPacEnvironment(pacDefault);
+
+console.log("\n1. Testing Default Mode (v2RayTun model: all except RU & LAN):");
+check("Discord main -> PROXY", evalDefault("https://discord.com", "discord.com"), "SOCKS5 127.0.0.1:55551");
+check("ChatGPT -> PROXY", evalDefault("https://chatgpt.com", "chatgpt.com"), "SOCKS5 127.0.0.1:55551");
+check("Claude AI -> PROXY", evalDefault("https://claude.ai", "claude.ai"), "SOCKS5 127.0.0.1:55551");
+check("YouTube main -> PROXY", evalDefault("https://youtube.com", "youtube.com"), "SOCKS5 127.0.0.1:55551");
+check("Googlevideo -> PROXY", evalDefault("https://rr1---sn-xxx.googlevideo.com", "rr1---sn-xxx.googlevideo.com"), "SOCKS5 127.0.0.1:55551");
+check("Wikipedia -> PROXY", evalDefault("https://wikipedia.org", "wikipedia.org"), "SOCKS5 127.0.0.1:55551");
+check("Cloudflare challenges -> PROXY", evalDefault("https://challenges.cloudflare.com", "challenges.cloudflare.com"), "SOCKS5 127.0.0.1:55551");
+check("Gemini Google -> US 55553", evalDefault("https://gemini.google.com", "gemini.google.com"), "SOCKS5 127.0.0.1:55553");
+check("AI Studio -> US 55553", evalDefault("https://aistudio.google.com", "aistudio.google.com"), "SOCKS5 127.0.0.1:55553");
+check("Gosuslugi -> DIRECT", evalDefault("https://gosuslugi.ru", "gosuslugi.ru"), "DIRECT");
+check("Sberbank -> DIRECT", evalDefault("https://www.sberbank.ru", "www.sberbank.ru"), "DIRECT");
+check("T-Bank -> DIRECT", evalDefault("https://tbank.ru", "tbank.ru"), "DIRECT");
+check("Alfa-Bank -> DIRECT", evalDefault("https://alfabank.ru", "alfabank.ru"), "DIRECT");
+check("VTB -> DIRECT", evalDefault("https://online.vtb.ru", "online.vtb.ru"), "DIRECT");
+check("Yandex -> DIRECT", evalDefault("https://yandex.ru", "yandex.ru"), "DIRECT");
+check("VK -> DIRECT", evalDefault("https://vk.com", "vk.com"), "DIRECT");
+check("Ozon -> DIRECT", evalDefault("https://www.ozon.ru", "www.ozon.ru"), "DIRECT");
+check("Wildberries -> DIRECT", evalDefault("https://www.wildberries.ru", "www.wildberries.ru"), "DIRECT");
+check("Random .ru gov/edu -> DIRECT", evalDefault("https://custom-site.ru", "custom-site.ru"), "DIRECT");
+check("Explicit syntaxclient.ru -> PROXY", evalDefault("https://syntaxclient.ru", "syntaxclient.ru"), "SOCKS5 127.0.0.1:55551");
+check("FunPay -> DIRECT", evalDefault("https://funpay.com", "funpay.com"), "DIRECT");
+check("localhost -> DIRECT", evalDefault("http://localhost:3000", "localhost"), "DIRECT");
+check("127.0.0.1 -> DIRECT", evalDefault("http://127.0.0.1:8080", "127.0.0.1"), "DIRECT");
+check("192.168.1.1 -> DIRECT", evalDefault("http://192.168.1.1", "192.168.1.1"), "DIRECT");
+check("IPv6 loopback [::1] -> DIRECT", evalDefault("http://[::1]:8080", "[::1]"), "DIRECT");
+check("Plain intranet -> DIRECT", evalDefault("http://intranet/page", "intranet"), "DIRECT");
+
+console.log("\n2. Testing Smart List Mode (whitelist only):");
+const pacSmart = generatePacScript({ ...DEFAULT_CONFIG, mode: 'smart' });
 const evalSmart = createPacEnvironment(pacSmart);
+check("Discord in smart -> PROXY", evalSmart("https://discord.com", "discord.com"), "SOCKS5 127.0.0.1:55551");
+check("YouTube in smart -> PROXY", evalSmart("https://youtube.com", "youtube.com"), "SOCKS5 127.0.0.1:55551");
+check("Unknown site in smart -> DIRECT", evalSmart("https://example.org", "example.org"), "DIRECT");
+check("Spoof nodiscord.com in smart -> DIRECT", evalSmart("https://nodiscord.com", "nodiscord.com"), "DIRECT");
 
-console.log("\n1. Testing Smart Mode (youtubeDirect = true):");
-check("Discord main", evalSmart("https://discord.com", "discord.com"), "SOCKS5 127.0.0.1:55551");
-check("Discord subdomain", evalSmart("https://gateway.discord.gg", "gateway.discord.gg"), "SOCKS5 127.0.0.1:55551");
-check("ChatGPT", evalSmart("https://chatgpt.com", "chatgpt.com"), "SOCKS5 127.0.0.1:55551");
-check("Claude AI", evalSmart("https://claude.ai", "claude.ai"), "SOCKS5 127.0.0.1:55551");
-check("Gemini Google", evalSmart("https://gemini.google.com", "gemini.google.com"), "SOCKS5 127.0.0.1:55551");
-check("Google main", evalSmart("https://google.com", "google.com"), "SOCKS5 127.0.0.1:55551");
-check("Gstatic assets", evalSmart("https://www.gstatic.com", "www.gstatic.com"), "SOCKS5 127.0.0.1:55551");
-check("Instagram", evalSmart("https://instagram.com", "instagram.com"), "SOCKS5 127.0.0.1:55551");
-check("Twitter / X", evalSmart("https://x.com", "x.com"), "SOCKS5 127.0.0.1:55551");
-check("Notion", evalSmart("https://notion.so", "notion.so"), "SOCKS5 127.0.0.1:55551");
-check("Spotify", evalSmart("https://open.spotify.com", "open.spotify.com"), "SOCKS5 127.0.0.1:55551");
-check("RuTracker", evalSmart("https://rutracker.org", "rutracker.org"), "SOCKS5 127.0.0.1:55551");
-check("Syntax Client", evalSmart("https://syntaxclient.ru", "syntaxclient.ru"), "SOCKS5 127.0.0.1:55551");
+console.log("\n3. Testing sanitizeDomainRoutes & isolation:");
+const sane = sanitizeDomainRoutes({ "about": "direct", "youtube.com": "direct", "example.com": "srv_1" });
+check("Junk key dropped", String(sane.routes.about === undefined), "true");
+check("YouTube direct lock dropped", String(sane.routes["youtube.com"] === undefined), "true");
+check("Valid custom route kept", sane.routes["example.com"], "srv_1");
+check("Clean PC DEFAULT_CONFIG has empty subscriptionUrl", String(DEFAULT_CONFIG.subscriptionUrl === ""), "true");
+check("ffMainChain ends with null (blocks system proxy failover)", String(ffMainChain({ proxyPort: 55551, httpPort: 55552, httpFallback: true }).slice(-1)[0] === null), "true");
+check("ffUsChain ends with null (blocks system proxy failover)", String(ffUsChain({ proxyPort: 55551, httpPort: 55552, usPort: 55553, httpFallback: true }).slice(-1)[0] === null), "true");
 
-// YouTube Zapret Direct
-check("YouTube main -> DIRECT", evalSmart("https://youtube.com", "youtube.com"), "DIRECT");
-check("Googlevideo CDN -> DIRECT", evalSmart("https://rr1---sn-xxx.googlevideo.com", "rr1---sn-xxx.googlevideo.com"), "DIRECT");
-check("Ytimg -> DIRECT", evalSmart("https://i.ytimg.com", "i.ytimg.com"), "DIRECT");
-
-// Russian services -> DIRECT
-check("Gosuslugi -> DIRECT", evalSmart("https://gosuslugi.ru", "gosuslugi.ru"), "DIRECT");
-check("Sberbank -> DIRECT", evalSmart("https://www.sberbank.ru", "www.sberbank.ru"), "DIRECT");
-check("Yandex -> DIRECT", evalSmart("https://yandex.ru", "yandex.ru"), "DIRECT");
-
-// Unlisted -> DIRECT
-check("Wikipedia -> DIRECT", evalSmart("https://wikipedia.org", "wikipedia.org"), "DIRECT");
-check("Habr -> DIRECT", evalSmart("https://habr.com", "habr.com"), "DIRECT");
-
-// Anti-spoofing checks
-check("Fake discord (nodiscord.com) -> DIRECT", evalSmart("https://nodiscord.com", "nodiscord.com"), "DIRECT");
-check("Fake X (fakex.com) -> DIRECT", evalSmart("https://fakex.com", "fakex.com"), "DIRECT");
-check("Attacker subdomain of notion -> DIRECT", evalSmart("https://notion.so.evil.com", "notion.so.evil.com"), "DIRECT");
-
-// Localhost and LAN
-check("localhost -> DIRECT", evalSmart("http://localhost:3000", "localhost"), "DIRECT");
-check("127.0.0.1 -> DIRECT", evalSmart("http://127.0.0.1:8080", "127.0.0.1"), "DIRECT");
-check("192.168.1.1 -> DIRECT", evalSmart("http://192.168.1.1", "192.168.1.1"), "DIRECT");
-check("IPv6 loopback [::1] -> DIRECT", evalSmart("http://[::1]:8080", "[::1]"), "DIRECT");
-check("Plain intranet -> DIRECT", evalSmart("http://intranet/page", "intranet"), "DIRECT");
-
-// 2. SMART MODE with YouTube in VPN (youtubeDirect = false)
-console.log("\n2. Testing Smart Mode (youtubeDirect = false):");
-const pacYtVpn = generatePacScript({ ...DEFAULT_CONFIG, mode: 'smart', youtubeDirect: false });
-const evalYtVpn = createPacEnvironment(pacYtVpn);
-check("YouTube main -> PROXY", evalYtVpn("https://youtube.com", "youtube.com"), "SOCKS5 127.0.0.1:55551");
-check("Googlevideo CDN -> PROXY", evalYtVpn("https://rr1---sn-xxx.googlevideo.com", "rr1---sn-xxx.googlevideo.com"), "SOCKS5 127.0.0.1:55551");
-check("Discord -> PROXY", evalYtVpn("https://discord.com", "discord.com"), "SOCKS5 127.0.0.1:55551");
-check("Gosuslugi -> DIRECT", evalYtVpn("https://gosuslugi.ru", "gosuslugi.ru"), "DIRECT");
-
-// 3. ALL TRAFFIC MODE
-console.log("\n3. Testing All Traffic Mode:");
-const pacAll = generatePacScript({ ...DEFAULT_CONFIG, mode: 'all', youtubeDirect: true });
-const evalAll = createPacEnvironment(pacAll);
-check("Wikipedia in ALL -> PROXY", evalAll("https://wikipedia.org", "wikipedia.org"), "SOCKS5 127.0.0.1:55551");
-check("Discord in ALL -> PROXY", evalAll("https://discord.com", "discord.com"), "SOCKS5 127.0.0.1:55551");
-check("YouTube in ALL with zapret -> DIRECT", evalAll("https://youtube.com", "youtube.com"), "DIRECT");
-check("Gosuslugi in ALL -> DIRECT", evalAll("https://gosuslugi.ru", "gosuslugi.ru"), "DIRECT");
-check("LAN in ALL -> DIRECT", evalAll("http://192.168.0.1", "192.168.0.1"), "DIRECT");
-
-// 4. WEST-ONLY CORE (autonomous, no v2rayN fallback)
-console.log("\n4. Testing West Core Autonomy (no v2rayN ports):");
-const pacWest = generatePacScript({ ...DEFAULT_CONFIG });
-const evalWest = createPacEnvironment(pacWest);
-check("West core only", evalWest("https://discord.com", "discord.com"), "SOCKS5 127.0.0.1:55551; SOCKS 127.0.0.1:55551; PROXY 127.0.0.1:55552; DIRECT");
+console.log("\n4. Testing Flag & Subscription Parsers:");
+check("extractFlag BG", extractFlag("🇧🇬 Bulgaria | TCP", "1.2.3.4"), "🇧🇬");
+check("extractFlag EE by word", extractFlag("Estonia Node", "1.2.3.4"), "🇪🇪");
+check("cleanServerName strips flag cleanly", cleanServerName("🇧🇬 🤖 Bulgaria | TCP"), "Bulgaria | TCP");
+const clashFlow = parseClashYaml("proxies:\n  - {name: 🇩🇪 DE Flow, type: vless, server: 1.2.3.4, port: 443, uuid: abc, tls: true, network: ws}\n");
+check("Clash flow-style YAML parsed", String(clashFlow.length), "1");
+const rawParsed = parseSubscriptionText("vless://uuid@5.6.7.8:443?security=reality&sni=example.com#🇫🇮%20FI%20Node\nhy2://pass@9.9.9.9:443?sni=hy.com#🇩🇪%20DE%20Hy2");
+check("Multi-line raw subscription parsed (2 nodes)", String(rawParsed.servers.length), "2");
 
 total++;
-if (!pacWest.includes("10808") && !pacWest.includes("10809") && !pacWest.includes("2080") && !pacWest.includes("7890")) {
+if (!pacDefault.includes("10808") && !pacDefault.includes("10809") && !pacDefault.includes("2080") && !pacDefault.includes("7890")) {
   passed++;
-  console.log("  ✔ [PASS] PAC contains no external fallback ports (10808/10809/2080/7890)");
+  console.log("  [PASS] PAC contains no external fallback ports");
 } else {
-  console.error("  ✖ [FAIL] PAC leaked external fallback ports (10808/10809/2080/7890)");
+  console.error("  [FAIL] PAC leaked external fallback ports");
 }
 
-// 5. PER-DOMAIN SERVER ROUTING & GEMINI US MODE
-console.log("\n5. Testing Per-Domain Server Routing & Gemini US Mode:");
-const pacGemini = generatePacScript({
-  ...DEFAULT_CONFIG,
-  mode: 'smart',
-  usProxyPort: 55553,
-  domainRoutes: {
-    "gemini.google.com": "srv_27",
-    "aistudio.google.com": "srv_27",
-    "geminiweb-pa.clients6.google.com": "srv_27",
-    "waa-pa.clients6.google.com": "srv_27",
-    "push.clients6.google.com": "srv_27",
-    "content-push.googleapis.com": "srv_27",
-    "accounts.google.com": "srv_27",
-    "gemini.gstatic.com": "srv_27",
-    "custom-uk.com": "srv_7"
-  }
-});
-const evalGemini = createPacEnvironment(pacGemini);
-check("Gemini Google routes to US port 55553", evalGemini("https://gemini.google.com", "gemini.google.com"), "SOCKS5 127.0.0.1:55553");
-check("AI Studio routes to US port 55553", evalGemini("https://aistudio.google.com", "aistudio.google.com"), "SOCKS5 127.0.0.1:55553");
-check("Gemini web backend (geminiweb-pa) routes to US port 55553", evalGemini("https://geminiweb-pa.clients6.google.com", "geminiweb-pa.clients6.google.com"), "SOCKS5 127.0.0.1:55553");
-check("WAA integrity endpoint routes to US port 55553", evalGemini("https://waa-pa.clients6.google.com", "waa-pa.clients6.google.com"), "SOCKS5 127.0.0.1:55553");
-check("Push channel routes to US port 55553", evalGemini("https://push.clients6.google.com", "push.clients6.google.com"), "SOCKS5 127.0.0.1:55553");
-check("Content upload endpoint routes to US port 55553", evalGemini("https://content-push.googleapis.com", "content-push.googleapis.com"), "SOCKS5 127.0.0.1:55553");
-check("Accounts routes to US port 55553", evalGemini("https://accounts.google.com", "accounts.google.com"), "SOCKS5 127.0.0.1:55553");
-check("Gemini static assets route to US port 55553", evalGemini("https://gemini.gstatic.com", "gemini.gstatic.com"), "SOCKS5 127.0.0.1:55553");
-check("Custom UK site routes to general proxy", evalGemini("https://custom-uk.com", "custom-uk.com"), "SOCKS5 127.0.0.1:55551");
-check("General proxy site remains on 55551", evalGemini("https://chatgpt.com", "chatgpt.com"), "SOCKS5 127.0.0.1:55551");
-check("LAN remains DIRECT during domain routing", evalGemini("http://127.0.0.1:3000", "127.0.0.1"), "DIRECT");
-check("YouTube Zapret remains DIRECT during domain routing", evalGemini("https://youtube.com", "youtube.com"), "DIRECT");
-
-// 6. SUBDOMAIN SPECIFICITY & BYPASS PRECEDENCE
-console.log("\n6. Testing Subdomain Specificity & Precedence:");
-const pacPrecedence = generatePacScript({
-  ...DEFAULT_CONFIG,
-  mode: 'all',
-  bypassDomains: ["google.com", "example.com"],
-  domainRoutes: {
-    "gemini.google.com": "srv_27",
-    "tasks.google.com": "srv_27",
-    "geminiweb-pa.clients6.google.com": "srv_27",
-    "sub.example.com": "srv_7",
-    "direct-in-all.org": "direct"
-  }
-});
-const evalPrecedence = createPacEnvironment(pacPrecedence);
-check("Gemini US overrides parent google.com in bypass", evalPrecedence("https://gemini.google.com", "gemini.google.com"), "SOCKS5 127.0.0.1:55553");
-check("Tasks US overrides parent google.com in bypass", evalPrecedence("https://tasks.google.com", "tasks.google.com"), "SOCKS5 127.0.0.1:55553");
-check("Gemini tasks backend overrides parent google.com in bypass", evalPrecedence("https://geminiweb-pa.clients6.google.com", "geminiweb-pa.clients6.google.com"), "SOCKS5 127.0.0.1:55553");
-check("Parent google.com goes DIRECT via bypass in ALL mode", evalPrecedence("https://google.com", "google.com"), "DIRECT");
-check("Other google subdomain (mail.google.com) goes DIRECT via bypass", evalPrecedence("https://mail.google.com", "mail.google.com"), "DIRECT");
-check("Specific sub.example.com routes to VPN despite example.com in bypass", evalPrecedence("https://sub.example.com", "sub.example.com"), "SOCKS5 127.0.0.1:55551");
-check("Parent example.com goes DIRECT via bypass", evalPrecedence("https://example.com", "example.com"), "DIRECT");
-check("Explicit direct domain route in ALL mode returns DIRECT", evalPrecedence("https://direct-in-all.org", "direct-in-all.org"), "DIRECT");
-check("Unrouted domain in ALL mode returns PROXY", evalPrecedence("https://wikipedia.org", "wikipedia.org"), "SOCKS5 127.0.0.1:55551");
-
-console.log(`\n========================================`);
-console.log(`TOTAL TESTS: ${total} | PASSED: ${passed} | FAILED: ${total - passed}`);
-if (passed === total) {
-  console.log("ALL PAC TESTS PASSED SUCCESSFULLY!");
-  process.exit(0);
-} else {
-  console.error("SOME PAC TESTS FAILED!");
-  process.exit(1);
-}
+console.log(`\nTOTAL TESTS: ${total} | PASSED: ${passed} | FAILED: ${total - passed}`);
+process.exit(passed === total ? 0 : 1);

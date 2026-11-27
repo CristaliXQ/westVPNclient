@@ -1,42 +1,18 @@
 {
   "state": "done",
   "progress": {
-    "done": 112,
-    "total": 112
+    "done": 111,
+    "total": 111
   },
   "results": [
     {
-      "code": "EE",
-      "name": "EE",
+      "code": "AE",
+      "name": "UAE",
       "full": true,
-      "bestServerId": "srv_4",
-      "bestServerName": "🇪🇪 ♾️ Estonia | TCP",
-      "latencyMs": 548,
-      "exitCountry": "EE",
-      "geminiOk": true,
-      "nodesChecked": 3,
-      "reason": null
-    },
-    {
-      "code": "US",
-      "name": "United States",
-      "full": true,
-      "bestServerId": "srv_50",
-      "bestServerName": "🇺🇸 🤖 ♾️ USA | TCP (AI)",
-      "latencyMs": 827,
-      "exitCountry": "US",
-      "geminiOk": true,
-      "nodesChecked": 2,
-      "reason": null
-    },
-    {
-      "code": "LT",
-      "name": "LT",
-      "full": true,
-      "bestServerId": "srv_38",
-      "bestServerName": "🇱🇹 🤖 ♾️ Lithuania | TCP (AI)",
-      "latencyMs": 1249,
-      "exitCountry": "LT",
+      "bestServerId": "srv_88",
+      "bestServerName": "🇦🇪 ♾️ United Arab Emirates | TCP-2",
+      "latencyMs": 1515,
+      "exitCountry": "AE",
       "geminiOk": true,
       "nodesChecked": 2,
       "reason": null
@@ -78,18 +54,6 @@
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "AU",
-      "name": "Australia",
-      "full": false,
-      "bestServerId": null,
-      "bestServerName": null,
-      "latencyMs": null,
-      "exitCountry": null,
-      "geminiOk": false,
-      "nodesChecked": 2,
-      "reason": "Узлы не пропускают реальный трафик"
-    },
-    {
       "code": "AT",
       "name": "Austria",
       "full": false,
@@ -98,7 +62,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 3,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -182,12 +146,36 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 1,
+      "nodesChecked": 2,
+      "reason": "Узлы не пропускают реальный трафик"
+    },
+    {
+      "code": "CL",
+      "name": "CL",
+      "full": false,
+      "bestServerId": null,
+      "bestServerName": null,
+      "latencyMs": null,
+      "exitCountry": null,
+      "geminiOk": false,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
       "code": "CO",
       "name": "CO",
+      "full": false,
+      "bestServerId": null,
+      "bestServerName": null,
+      "latencyMs": null,
+      "exitCountry": null,
+      "geminiOk": false,
+      "nodesChecked": 2,
+      "reason": "Узлы не пропускают реальный трафик"
+    },
+    {
+      "code": "CY",
+      "name": "CY",
       "full": false,
       "bestServerId": null,
       "bestServerName": null,
@@ -230,24 +218,24 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 1,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "EG",
-      "name": "EG",
+      "code": "EE",
+      "name": "EE",
       "full": false,
       "bestServerId": null,
       "bestServerName": null,
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 1,
+      "nodesChecked": 3,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "FM",
-      "name": "FM",
+      "code": "EG",
+      "name": "EG",
       "full": false,
       "bestServerId": null,
       "bestServerName": null,
@@ -282,18 +270,6 @@
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "GE",
-      "name": "GE",
-      "full": false,
-      "bestServerId": null,
-      "bestServerName": null,
-      "latencyMs": null,
-      "exitCountry": null,
-      "geminiOk": false,
-      "nodesChecked": 1,
-      "reason": "Узлы не пропускают реальный трафик"
-    },
-    {
       "code": "GR",
       "name": "GR",
       "full": false,
@@ -314,7 +290,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 2,
+      "nodesChecked": 3,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -338,7 +314,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 2,
+      "nodesChecked": 1,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -350,7 +326,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 2,
+      "nodesChecked": 1,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -362,7 +338,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 2,
+      "nodesChecked": 1,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -374,19 +350,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 1,
-      "reason": "Узлы не пропускают реальный трафик"
-    },
-    {
-      "code": "IQ",
-      "name": "IQ",
-      "full": false,
-      "bestServerId": null,
-      "bestServerName": null,
-      "latencyMs": null,
-      "exitCountry": null,
-      "geminiOk": false,
-      "nodesChecked": 1,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -398,7 +362,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 1,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -410,7 +374,19 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 2,
+      "nodesChecked": 1,
+      "reason": "Узлы не пропускают реальный трафик"
+    },
+    {
+      "code": "IL",
+      "name": "Israel",
+      "full": false,
+      "bestServerId": null,
+      "bestServerName": null,
+      "latencyMs": null,
+      "exitCountry": null,
+      "geminiOk": false,
+      "nodesChecked": 1,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -438,18 +414,6 @@
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "KH",
-      "name": "KH",
-      "full": false,
-      "bestServerId": null,
-      "bestServerName": null,
-      "latencyMs": null,
-      "exitCountry": null,
-      "geminiOk": false,
-      "nodesChecked": 1,
-      "reason": "Узлы не пропускают реальный трафик"
-    },
-    {
       "code": "KR",
       "name": "KR",
       "full": false,
@@ -474,15 +438,15 @@
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "LK",
-      "name": "LK",
+      "code": "LT",
+      "name": "LT",
       "full": false,
       "bestServerId": null,
       "bestServerName": null,
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 1,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -498,6 +462,18 @@
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
+      "code": "MK",
+      "name": "MK",
+      "full": false,
+      "bestServerId": null,
+      "bestServerName": null,
+      "latencyMs": null,
+      "exitCountry": null,
+      "geminiOk": false,
+      "nodesChecked": 1,
+      "reason": "Узлы не пропускают реальный трафик"
+    },
+    {
       "code": "MX",
       "name": "MX",
       "full": false,
@@ -510,20 +486,20 @@
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "MD",
-      "name": "Moldova",
+      "code": "NG",
+      "name": "NG",
       "full": false,
       "bestServerId": null,
       "bestServerName": null,
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 1,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "NG",
-      "name": "NG",
+      "code": "NZ",
+      "name": "NZ",
       "full": false,
       "bestServerId": null,
       "bestServerName": null,
@@ -606,18 +582,6 @@
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
-      "code": "QA",
-      "name": "QA",
-      "full": false,
-      "bestServerId": null,
-      "bestServerName": null,
-      "latencyMs": null,
-      "exitCountry": null,
-      "geminiOk": false,
-      "nodesChecked": 1,
-      "reason": "Узлы не пропускают реальный трафик"
-    },
-    {
       "code": "RO",
       "name": "Romania",
       "full": false,
@@ -638,36 +602,24 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 3,
+      "nodesChecked": 2,
+      "reason": "Узлы не пропускают реальный трафик"
+    },
+    {
+      "code": "SA",
+      "name": "SA",
+      "full": false,
+      "bestServerId": null,
+      "bestServerName": null,
+      "latencyMs": null,
+      "exitCountry": null,
+      "geminiOk": false,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
       "code": "SI",
       "name": "SI",
-      "full": false,
-      "bestServerId": null,
-      "bestServerName": null,
-      "latencyMs": null,
-      "exitCountry": null,
-      "geminiOk": false,
-      "nodesChecked": 1,
-      "reason": "Узлы не пропускают реальный трафик"
-    },
-    {
-      "code": "SK",
-      "name": "SK",
-      "full": false,
-      "bestServerId": null,
-      "bestServerName": null,
-      "latencyMs": null,
-      "exitCountry": null,
-      "geminiOk": false,
-      "nodesChecked": 1,
-      "reason": "Узлы не пропускают реальный трафик"
-    },
-    {
-      "code": "SS",
-      "name": "SS",
       "full": false,
       "bestServerId": null,
       "bestServerName": null,
@@ -698,7 +650,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 2,
+      "nodesChecked": 3,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -710,7 +662,7 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 3,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
@@ -734,24 +686,12 @@
       "latencyMs": null,
       "exitCountry": null,
       "geminiOk": false,
-      "nodesChecked": 1,
+      "nodesChecked": 2,
       "reason": "Узлы не пропускают реальный трафик"
     },
     {
       "code": "TR",
       "name": "Turkey",
-      "full": false,
-      "bestServerId": null,
-      "bestServerName": null,
-      "latencyMs": null,
-      "exitCountry": null,
-      "geminiOk": false,
-      "nodesChecked": 3,
-      "reason": "Узлы не пропускают реальный трафик"
-    },
-    {
-      "code": "AE",
-      "name": "UAE",
       "full": false,
       "bestServerId": null,
       "bestServerName": null,
@@ -784,7 +724,31 @@
       "geminiOk": false,
       "nodesChecked": 3,
       "reason": "Узлы не пропускают реальный трафик"
+    },
+    {
+      "code": "US",
+      "name": "United States",
+      "full": false,
+      "bestServerId": null,
+      "bestServerName": null,
+      "latencyMs": null,
+      "exitCountry": null,
+      "geminiOk": false,
+      "nodesChecked": 2,
+      "reason": "Узлы не пропускают реальный трафик"
+    },
+    {
+      "code": "ZA",
+      "name": "ZA",
+      "full": false,
+      "bestServerId": null,
+      "bestServerName": null,
+      "latencyMs": null,
+      "exitCountry": null,
+      "geminiOk": false,
+      "nodesChecked": 1,
+      "reason": "Узлы не пропускают реальный трафик"
     }
   ],
-  "finishedAt": 1794685357
+  "finishedAt": 1795101429
 }

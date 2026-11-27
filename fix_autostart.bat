@@ -35,7 +35,6 @@ if exist "%STARTUP%\West VPN Core.lnk" (
 
 echo.
 echo Starting service now...
-cd /d "%SCRIPT_DIR%core"
-start "" pythonw.exe restart_helper.py
+call "%SCRIPT_DIR%start_service.bat"
 timeout /t 5 /nobreak >nul
 echo Done.

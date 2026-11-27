@@ -264,9 +264,10 @@ def restart_west_service():
     service_script = os.path.join(core_dir, "west_service.py")
     creation_flags = 0x08000000 if os.name == "nt" else 0
     if os.name == "nt":
-        python_bin = sys.executable.replace("python.exe", "pythonw.exe") if "python.exe" in sys.executable.lower() else "pythonw.exe"
-        if not os.path.exists(python_bin):
-            python_bin = "pythonw.exe"
+        exe = sys.executable or ""
+        python_bin = exe.replace("python.exe", "pythonw.exe").replace("PYTHON.EXE", "pythonw.exe") if "python.exe" in exe.lower() else exe
+        if not python_bin or not os.path.exists(python_bin):
+            python_bin = exe if (exe and os.path.exists(exe)) else "pythonw.exe"
     else:
         python_bin = sys.executable if (sys.executable and os.path.isfile(sys.executable)) else "python3"
 

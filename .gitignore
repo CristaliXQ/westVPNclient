@@ -9,8 +9,14 @@ core/__pycache__/
 core/state.json
 core/active_config.json
 core/domain_routes.json
+core/working_servers.json
+core/country_check.json
+core/default_servers.json
+core/subscription.json
+core/pac.js
 core/west_service.pid
 *.pyc
+python/
 
 # OS
 Thumbs.db
