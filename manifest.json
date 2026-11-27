@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "West VPN Client",
-  "version": "1.9.1",
+  "version": "1.9.3",
   "description": "Автономный VPN-клиент для браузера (LibreWolf, Firefox, Chrome) с автоподбором AI/Gemini-туннеля, изоляцией от внешней сети и поддержкой любых подписок",
   "browser_specific_settings": {
     "gecko": {

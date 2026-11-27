@@ -2,9 +2,12 @@ let appConfig = null;
 let currentTabDomain = "";
 let currentDomainSubTab = "dedicated";
 let serverPings = {};
+let serverMetaMap = {};
+let countryCheckMap = {};
 let liveExitCountry = null;
 let liveUsExitCountry = null;
 let liveGeminiOk = null;
+let liveSpeedMbps = null;
 
 const UI_STATE_KEY = "uiState";
 let uiState = { tab: "servers", subTab: "dedicated", scroll: {} };
@@ -182,7 +185,7 @@ const COUNTRY_WORDS = {
   "argentina": "AR", "chile": "CL", "south africa": "ZA"
 };
 
-const PRIORITY_COUNTRIES = ["DE", "NL", "FI", "GB", "US", "BG", "SE", "PL", "FR", "CH", "TR", "LV", "EE", "ES", "KZ", "AE"];
+const PRIORITY_COUNTRIES = ["EE", "DE", "NL", "FI", "SE", "PL", "GB", "US", "BG", "CH", "FR", "TR", "LV", "LT", "ES", "AT", "CZ", "RO", "KZ", "AE"];
 
 const FLAG_SVGS = {
   DE: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#18181b"/><rect y="5.3" width="24" height="5.4" fill="#dd2c2c"/><rect y="10.6" width="24" height="5.4" fill="#facc15"/></svg>',
@@ -228,7 +231,22 @@ const FLAG_SVGS = {
   PT: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="9.5" height="16" fill="#006600"/><rect x="9.5" width="14.5" height="16" fill="#ff0000"/><circle cx="9.5" cy="8" r="2.8" fill="#ffff00"/></svg>',
   GR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#0d5eaf"/><path d="M0 3.2h24M0 7h24M0 10.8h24M0 14.5h24" stroke="#fff" stroke-width="1.6"/><rect width="10" height="8.5" fill="#0d5eaf"/><path d="M5 0v8.5M0 4.25h10" stroke="#fff" stroke-width="1.8"/></svg>',
   KR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#f8fafc"/><circle cx="12" cy="8" r="3.6" fill="#cd2e3a"/><path d="M8.4 8a3.6 3.6 0 0 0 7.2 0z" fill="#0047a0"/></svg>',
-  TW: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fe0000"/><rect width="11" height="8.5" fill="#000095"/><circle cx="5.5" cy="4.25" r="2.2" fill="#fff"/></svg>'
+  TW: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fe0000"/><rect width="11" height="8.5" fill="#000095"/><circle cx="5.5" cy="4.25" r="2.2" fill="#fff"/></svg>',
+  AL: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#e41e20"/><polygon points="12,3.5 14,6.5 16.5,5.5 14.5,8.5 16,12 12,10.2 8,12 9.5,8.5 7.5,5.5 10,6.5" fill="#18181b"/></svg>',
+  CY: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#f8fafc"/><path d="M7.5 8.5c2.2-2.2 6.8-2.6 9-1.2-1.8 1.6-4.5 2.4-9 1.2z" fill="#d57800"/><path d="M9 12.2l3-1.2 3 1.2" stroke="#4e5b31" stroke-width="1.2" fill="none"/></svg>',
+  RS: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#c6363c"/><rect y="5.3" width="24" height="5.4" fill="#0c4076"/><rect y="10.6" width="24" height="5.4" fill="#f8fafc"/></svg>',
+  SK: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#f8fafc"/><rect y="5.3" width="24" height="5.4" fill="#0b4ea2"/><rect y="10.6" width="24" height="5.4" fill="#ee1c25"/><rect x="6" y="4.5" width="4" height="6" rx="1" fill="#ee1c25" stroke="#fff" stroke-width=".7"/></svg>',
+  SI: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#f8fafc"/><rect y="5.3" width="24" height="5.4" fill="#005da4"/><rect y="10.6" width="24" height="5.4" fill="#ed1c24"/></svg>',
+  HR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#ff0000"/><rect y="5.3" width="24" height="5.4" fill="#f8fafc"/><rect y="10.6" width="24" height="5.4" fill="#171796"/></svg>',
+  LU: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#ed2939"/><rect y="5.3" width="24" height="5.4" fill="#f8fafc"/><rect y="10.6" width="24" height="5.4" fill="#00a1de"/></svg>',
+  IS: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#02529c"/><rect x="6" width="4" height="16" fill="#fff"/><rect y="6" width="24" height="4" fill="#fff"/><rect x="7" width="2" height="16" fill="#dc1e35"/><rect y="7" width="24" height="2" fill="#dc1e35"/></svg>',
+  VN: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#da251d"/><polygon points="12,3.8 13.1,7.1 16.5,7.1 13.8,9.1 14.8,12.4 12,10.4 9.2,12.4 10.2,9.1 7.5,7.1 10.9,7.1" fill="#ffff00"/></svg>',
+  ID: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="8" fill="#ce1126"/><rect y="8" width="24" height="8" fill="#f8fafc"/></svg>',
+  MY: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#cc0001"/><path d="M0 2.6h24M0 6h24M0 9.4h24M0 12.8h24" stroke="#f8fafc" stroke-width="1.3"/><rect width="12" height="8.5" fill="#010066"/><circle cx="6" cy="4.25" r="2.2" fill="#ffcc00"/></svg>',
+  MX: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="8" height="16" fill="#006847"/><rect x="8" width="8" height="16" fill="#f8fafc"/><rect x="16" width="8" height="16" fill="#ce1126"/></svg>',
+  AR: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="5.4" fill="#74acdf"/><rect y="5.3" width="24" height="5.4" fill="#f8fafc"/><rect y="10.6" width="24" height="5.4" fill="#74acdf"/><circle cx="12" cy="8" r="1.5" fill="#f6b40e"/></svg>',
+  CL: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="8" fill="#f8fafc"/><rect y="8" width="24" height="8" fill="#d52b1e"/><rect width="9" height="8" fill="#0039a6"/><circle cx="4.5" cy="4" r="1.4" fill="#fff"/></svg>',
+  ZA: '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="8" fill="#de3831"/><rect y="8" width="24" height="8" fill="#002395"/><polygon points="0,0 11,8 0,16" fill="#007a4d"/></svg>'
 };
 
 const AUTO_FLAG_SVG = '<svg class="flag-svg" viewBox="0 0 24 16"><rect width="24" height="16" rx="2" fill="#1b1830"/><polygon points="13.5,2.5 8,9 11.8,9 10.5,13.5 16,7 12.2,7" fill="#a99df8"/></svg>';
@@ -293,8 +311,11 @@ function updateBadgeAndUI() {
     if (activeFlag) activeFlag.innerHTML = renderFlagHtml(shownCode);
     if (countryNameEl) countryNameEl.textContent = shownName;
     const pingVal = serverPings[activeSrv.id];
+    const meta = serverMetaMap[activeSrv.id] || {};
+    const spdVal = liveSpeedMbps || meta.speedMbps;
     if (activePing) {
-      activePing.textContent = pingVal ? `${pingVal} ms` : "";
+      if (spdVal) activePing.textContent = `${spdVal} Mbps`;
+      else activePing.textContent = pingVal ? `${pingVal} ms` : "";
     }
   } else if (activeHeader) {
     activeHeader.textContent = "Нет подписки";
@@ -488,10 +509,12 @@ async function selectServer(server) {
       const stored = await api.storageGet("config");
       if (stored && stored.config) appConfig = stored.config;
       liveExitCountry = res && res.exitCountry ? res.exitCountry : null;
+      if (res && typeof res.speedMbps === "number") liveSpeedMbps = res.speedMbps;
       renderAll();
       if (res && res.success) {
-        showToast("Подключено: " + cleanServerName(res.server.name));
-        refreshActiveProbe();
+        const spd = res.speedMbps ? ` · ${res.speedMbps} Mbps` : "";
+        showToast("Подключено: " + cleanServerName(res.server.name) + spd);
+        setTimeout(refreshActiveProbe, 1200);
       } else {
         showToast(res && res.error ? res.error : "Рабочий узел не найден");
       }
@@ -553,6 +576,7 @@ function renderExitLine(data) {
   const loc = data.exitCountry;
   if (loc) liveExitCountry = loc;
   if (data.usExitCountry) liveUsExitCountry = data.usExitCountry;
+  if (typeof data.speedMbps === "number") liveSpeedMbps = data.speedMbps;
   liveGeminiOk = !!data.geminiOk;
   updateBadgeAndUI();
   updateGeminiCard();
@@ -575,9 +599,15 @@ function renderExitLine(data) {
     cls = "warn";
   }
 
+  if (data.active && typeof data.speedMbps === "number") {
+    parts.push(`${data.speedMbps} Mbps`);
+  }
   if (data.active) {
     const gemLoc = data.usExitCountry ? ` (${data.usExitCountry})` : "";
     parts.push(data.geminiOk ? `Gemini OK${gemLoc}` : "Gemini недоступен");
+    if (data.ytOk && data.xOk && data.gptOk) {
+      parts.push("YT/X/AI OK");
+    }
     if (!data.geminiOk) cls = "warn";
   }
 
@@ -616,26 +646,57 @@ function renderCountryChips() {
   arr.forEach(c => {
     const chip = document.createElement("button");
     chip.className = "country-chip" + (c.code === activeCo ? " active" : "");
-    chip.title = `${c.name} (${c.items.length} узл.) — подключить лучший`;
-    const pings = c.items.map(s => serverPings[s.id]).filter(v => typeof v === "number" && v !== null);
-    const best = pings.length ? Math.min(...pings) : null;
-    chip.innerHTML = `${renderFlagHtml(c.code)}<span class="chip-iso">${escHtml(c.code)}</span>${best !== null ? `<span class="chip-ping">${best}</span>` : ""}`;
+    const cc = countryCheckMap[c.code];
+    let dotHtml = "";
+    let metricHtml = "";
+    const tipParts = [`${c.name} (${c.items.length} узл.)`];
+    if (cc) {
+      if (cc.full) {
+        dotHtml = '<span class="chip-dot ok"></span>';
+        const svcList = [];
+        if (cc.ytOk) svcList.push("YT");
+        if (cc.xOk) svcList.push("X");
+        if (cc.gptOk) svcList.push("GPT");
+        if (cc.claudeOk) svcList.push("Claude");
+        if (cc.grokOk) svcList.push("Grok");
+        if (cc.pplxOk) svcList.push("Pplx");
+        tipParts.push(svcList.length ? `OK: ${svcList.join(", ")}, Gemini` : "Все сервисы + Gemini OK");
+      } else if (cc.working) {
+        dotHtml = '<span class="chip-dot warn"></span>';
+        tipParts.push(cc.reason || "Работает (кроме Gemini)");
+      } else {
+        dotHtml = '<span class="chip-dot err"></span>';
+        tipParts.push(cc.reason || "Узлы не отвечают");
+      }
+      if (typeof cc.speedMbps === "number") {
+        metricHtml = `<span class="chip-ping">${cc.speedMbps}M</span>`;
+        tipParts.push(`${cc.speedMbps} Mbps`);
+      } else if (typeof cc.latencyMs === "number") {
+        metricHtml = `<span class="chip-ping">${cc.latencyMs}</span>`;
+      }
+    } else {
+      const pings = c.items.map(s => serverPings[s.id]).filter(v => typeof v === "number" && v !== null);
+      const best = pings.length ? Math.min(...pings) : null;
+      if (best !== null) metricHtml = `<span class="chip-ping">${best}</span>`;
+    }
+    chip.title = tipParts.join(" · ");
+    chip.innerHTML = `${dotHtml}${renderFlagHtml(c.code)}<span class="chip-iso">${escHtml(c.code)}</span>${metricHtml}`;
     chip.onclick = () => {
-      const alive = c.items.filter(s => serverPings[s.id] !== null && (s.proto || "").toLowerCase() !== "hy2");
-      const pool = alive.length ? alive : c.items.filter(s => (s.proto || "").toLowerCase() !== "hy2");
-      const pickFrom = pool.length ? pool : c.items;
-      const bestSrv = pickFrom.reduce((a, b) => {
-        const aAi = (a.name || "").toLowerCase().includes("(ai)") ? 0 : 1;
-        const bAi = (b.name || "").toLowerCase().includes("(ai)") ? 0 : 1;
-        const pa = serverPings[a.id], pb = serverPings[b.id];
-        if (typeof pa === "number" && typeof pb === "number") {
-          return (pa + aAi * 30) <= (pb + bAi * 30) ? a : b;
+      showToast(`Подбор быстрого узла: ${c.name}...`);
+      chrome.runtime.sendMessage({ type: "SELECT_COUNTRY", iso: c.code }, async (res) => {
+        const stored = await api.storageGet("config");
+        if (stored && stored.config) appConfig = stored.config;
+        if (res && res.exitCountry) liveExitCountry = res.exitCountry;
+        if (res && typeof res.speedMbps === "number") liveSpeedMbps = res.speedMbps;
+        renderAll();
+        if (res && res.success) {
+          const spd = res.speedMbps ? ` · ${res.speedMbps} Mbps` : "";
+          showToast(`Активен: ${c.name}${spd}`);
+          setTimeout(refreshActiveProbe, 1200);
+        } else {
+          showToast((res && res.error) ? res.error : `В ${c.name} нет рабочих узлов`);
         }
-        if (typeof pa === "number") return a;
-        if (typeof pb === "number") return b;
-        return aAi <= bAi ? a : b;
       });
-      selectServer(bestSrv);
     };
     box.appendChild(chip);
   });
@@ -728,6 +789,10 @@ function renderServersList() {
     const proto = (server.proto || "vless").toLowerCase();
     const cleanName = cleanServerName(server.name);
     const co = isAuto ? { code: "AUTO", name: "Автоподбор" } : countryOf(server);
+    const meta = !isAuto ? (serverMetaMap[server.id] || {}) : {};
+    const spdHtml = (typeof meta.speedMbps === "number")
+      ? `<span class="speed-pill${meta.speedMbps < 5 ? " slow" : ""}">${meta.speedMbps}M</span>`
+      : "";
     const pingHtml = isAuto ? '<span class="ping-pill fast">auto</span>' : pingPillHtml(server.id);
     const isBoundToCurrentTab = !!currentTabDomain && ((appConfig.domainRoutes || {})[currentTabDomain] === server.id);
     const bindBtnHtml = currentTabDomain && !isLanDomain(currentTabDomain) && !isAuto
@@ -740,6 +805,7 @@ function renderServersList() {
         <span title="${escHtml(co.name)}">${renderFlagHtml(co.code)}</span>
         <span class="server-title" title="${escHtml(cleanName)}">${escHtml(cleanName || "Server")}</span>
         ${proto === "hy2" ? '<span class="proto-badge">HY2</span>' : ""}
+        ${spdHtml}
         ${pingHtml}
         <div class="server-actions">
           ${bindBtnHtml}
@@ -1278,6 +1344,23 @@ function setupEventListeners() {
     });
   });
 
+  document.getElementById("checkCountriesBtn")?.addEventListener("click", async () => {
+    const btn = document.getElementById("checkCountriesBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "0%"; }
+    try {
+      await fetch("http://127.0.0.1:10850/check_countries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ servers: appConfig.servers || [] })
+      });
+      showToast("Проверка всех стран запущена...");
+      pollCountryCheck(true);
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = "Страны"; }
+      showToast("Служба ядра не отвечает");
+    }
+  });
+
   document.getElementById("pingAllBtn")?.addEventListener("click", () => {
     const btn = document.getElementById("pingAllBtn");
     if (btn) {
@@ -1294,8 +1377,10 @@ function setupEventListeners() {
       }
       if (res && res.success && res.results) {
         serverPings = res.results;
+        if (res.workingMeta) Object.assign(serverMetaMap, res.workingMeta);
         updatePingPills();
         renderCountryChips();
+        renderServersList();
         showToast("Пинг обновлён");
       } else {
         showToast("Служба ядра не ответила");
@@ -1425,6 +1510,9 @@ async function init() {
   refreshActiveProbe();
   setInterval(refreshActiveProbe, 60000);
 
+  loadServersMeta();
+  pollCountryCheck(false);
+
   if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local" || !changes.config || !changes.config.newValue) return;
@@ -1443,14 +1531,60 @@ async function init() {
     chrome.runtime.sendMessage({ type: "PING_SERVERS", servers: visibleToPing }, (res) => {
       if (res && res.success && res.results) {
         Object.assign(serverPings, res.results);
+        if (res.workingMeta) Object.assign(serverMetaMap, res.workingMeta);
         updatePingPills();
         renderCountryChips();
         const pingEl = document.getElementById("activeServerPing");
         const activePing = serverPings[appConfig.activeServerId];
-        if (pingEl && typeof activePing === "number") pingEl.textContent = `${activePing} ms`;
+        if (pingEl && !liveSpeedMbps && typeof activePing === "number") pingEl.textContent = `${activePing} ms`;
       }
     });
   }
+}
+
+async function loadServersMeta() {
+  try {
+    const r = await fetch("http://127.0.0.1:10850/servers", { cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.workingMeta) {
+      Object.assign(serverMetaMap, d.workingMeta);
+      renderServersList();
+      updateBadgeAndUI();
+    }
+  } catch (e) {}
+}
+
+function pollCountryCheck(notifyOnDone = false) {
+  fetch("http://127.0.0.1:10850/check_countries", { cache: "no-store" })
+    .then(r => r.json())
+    .then(d => {
+      if (!d || !d.success) return;
+      if (Array.isArray(d.results)) {
+        const nextMap = {};
+        for (const item of d.results) {
+          if (item && item.code) nextMap[item.code] = item;
+        }
+        countryCheckMap = nextMap;
+        renderCountryChips();
+      }
+      const btn = document.getElementById("checkCountriesBtn");
+      if (d.state === "running") {
+        const tot = d.progress?.total || 1;
+        const done = d.progress?.done || 0;
+        const pct = Math.min(99, Math.round((done / tot) * 100));
+        if (btn) { btn.disabled = true; btn.textContent = pct + "%"; }
+        setTimeout(() => pollCountryCheck(true), 2000);
+      } else {
+        if (btn) { btn.disabled = false; btn.textContent = "Страны"; }
+        if (notifyOnDone && d.state === "done") {
+          const workingCnt = (d.results || []).filter(r => r.working || r.full).length;
+          showToast(`Готово: работают ${workingCnt} из ${(d.results || []).length} стран`);
+          loadServersMeta();
+        }
+      }
+    })
+    .catch(() => {});
 }
 
 document.addEventListener("DOMContentLoaded", init);

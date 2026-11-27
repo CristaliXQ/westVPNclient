@@ -828,6 +828,7 @@ def refresh_subscription_pool(url=None, force=False):
         if valid:
             valid_raws = {s["raw"] for s in valid}
             with server_pool_lock:
+                old_raws = {s.get("raw") for s in server_pool if s.get("raw")}
                 server_pool = valid
             with working_servers_lock:
                 stale = [k for k in list(working_servers.keys()) if k not in valid_raws]
@@ -841,6 +842,11 @@ def refresh_subscription_pool(url=None, force=False):
             save_subscription_meta(candidate_url, sub_info)
             with log_lock:
                 log_buffer.append(f"[Sub] Refreshed {len(valid)} nodes from {candidate_url.split('/')[2]}")
+            if valid_raws != old_raws:
+                with country_check_lock:
+                    busy = country_check_state.get("state") == "running"
+                if not busy:
+                    threading.Thread(target=run_country_check, daemon=True).start()
             return True, len(valid)
     return False, len(server_pool)
 
@@ -924,7 +930,7 @@ def _atomic_write_json(path, payload):
             pass
 
 
-def remember_working_server(server, gemini=False, latency_ms=None, loc=None):
+def remember_working_server(server, gemini=False, latency_ms=None, loc=None, speed_mbps=None, yt=None, x=None, gpt=None, claude=None, grok=None, pplx=None, deepseek=None):
     global preferred_gemini_server
     if not server or not server.get("raw"):
         return
@@ -936,11 +942,53 @@ def remember_working_server(server, gemini=False, latency_ms=None, loc=None):
         "at": int(time.time()),
         "gemini": bool(gemini or previous.get("gemini")),
         "latencyMs": latency_ms if latency_ms is not None else previous.get("latencyMs"),
+        "speedMbps": speed_mbps if speed_mbps is not None else previous.get("speedMbps"),
+        "yt": yt if yt is not None else previous.get("yt"),
+        "x": x if x is not None else previous.get("x"),
+        "gpt": gpt if gpt is not None else previous.get("gpt"),
+        "claude": claude if claude is not None else previous.get("claude"),
+        "grok": grok if grok is not None else previous.get("grok"),
+        "pplx": pplx if pplx is not None else previous.get("pplx"),
+        "deepseek": deepseek if deepseek is not None else previous.get("deepseek"),
         "loc": (loc or previous.get("loc") or "").upper() or None
     }
     with working_servers_lock:
         working_servers[server["raw"]] = entry
         _atomic_write_json(WORKING_SERVERS_FILE, {"servers": working_servers, "gemini": preferred_gemini_server})
+
+
+def _entry_quality_score(entry):
+    spd = entry.get("speedMbps")
+    lat = entry.get("latencyMs")
+    srv = entry.get("server") or {}
+    loc = (entry.get("loc") or "").upper()
+    decl = (country_of(srv)[0] or "").upper()
+    score = 0.0
+    if isinstance(spd, (int, float)) and spd > 0:
+        score += min(spd, 150.0) * 14.0
+    if isinstance(lat, (int, float)):
+        score -= min(lat, 5000.0) / 100.0
+    else:
+        score -= 25.0
+    if entry.get("yt"):
+        score += 40.0
+    if entry.get("x"):
+        score += 30.0
+    if entry.get("gpt"):
+        score += 40.0
+    if entry.get("gemini"):
+        score += 40.0
+    if entry.get("claude"):
+        score += 20.0
+    if entry.get("grok"):
+        score += 15.0
+    if entry.get("pplx"):
+        score += 15.0
+    if entry.get("deepseek"):
+        score += 10.0
+    if loc == "RU" and decl != "RU":
+        score -= 1000.0
+    return score
 
 
 def _working_candidates(pool, gemini=False):
@@ -951,10 +999,7 @@ def _working_candidates(pool, gemini=False):
         seen.add(preferred_gemini_server.get("raw"))
     with working_servers_lock:
         saved = list(working_servers.values())
-    saved.sort(key=lambda x: (
-        x.get("latencyMs") if isinstance(x.get("latencyMs"), (int, float)) else 9999,
-        -int(x.get("at", 0))
-    ))
+    saved.sort(key=_entry_quality_score, reverse=True)
     for entry in saved:
         server = entry.get("server")
         if not server or not server.get("raw") or server.get("raw") in seen:
@@ -1102,7 +1147,7 @@ def generate_probe_config(server, ports):
         ]}
     }
 
-def probe_batch_candidates(candidates, timeout=4.5, gemini=False):
+def probe_batch_candidates(candidates, timeout=5.0, gemini=False, measure_speed=True, check_services=True, allow_ru=False):
     valid_items = []
     for srv in candidates:
         if not srv or not srv.get("raw"):
@@ -1145,7 +1190,7 @@ def probe_batch_candidates(candidates, timeout=4.5, gemini=False):
     cfg = {
         "log": {"loglevel": "none"},
         "dns": _build_dns_config(),
-        "policy": {"levels": {"0": {"handshake": 4, "connIdle": 15}, "8": {"handshake": 4, "connIdle": 15}}},
+        "policy": {"levels": {"0": {"handshake": 6, "connIdle": 20}, "8": {"handshake": 6, "connIdle": 20}}},
         "inbounds": inbounds,
         "outbounds": outbounds,
         "routing": {"domainStrategy": "AsIs", "rules": rules}
@@ -1164,7 +1209,7 @@ def probe_batch_candidates(candidates, timeout=4.5, gemini=False):
             stderr=subprocess.DEVNULL
         )
         first_port = mapped[0][1]
-        deadline = time.time() + 3.0
+        deadline = time.time() + 3.5
         while time.time() < deadline:
             if proc.poll() is not None:
                 return []
@@ -1180,27 +1225,64 @@ def probe_batch_candidates(candidates, timeout=4.5, gemini=False):
             if not info.get("ok"):
                 return None
             loc = (info.get("loc") or "").upper() or None
+            if not allow_ru and loc == "RU":
+                return None
             lat = info.get("latencyMs") or 9999
+            gem_ok = False
             if gemini:
                 if loc in GEMINI_BLOCKED_COUNTRIES:
                     return None
                 gem = probe_gemini(port, timeout=max(timeout, 6.5))
                 if not gem.get("ok"):
                     return None
+                gem_ok = True
                 gem_lat = gem.get("latencyMs")
                 if isinstance(gem_lat, (int, float)):
                     lat = round((lat + gem_lat) / 2)
-            return {"server": srv, "loc": loc, "latencyMs": lat}
+            svc = {"yt": None, "x": None, "gpt": None, "claude": None, "grok": None, "pplx": None, "deepseek": None}
+            if check_services:
+                svc = probe_services(port, timeout=5.5)
+                if not gemini:
+                    gem_ok = probe_gemini(port, timeout=5.5).get("ok", False)
+            spd = probe_speed(port, size_bytes=500000, timeout=8.0) if measure_speed else None
+            remember_working_server(
+                srv, gemini=gem_ok, latency_ms=lat, loc=loc, speed_mbps=spd,
+                yt=svc.get("yt"), x=svc.get("x"), gpt=svc.get("gpt"),
+                claude=svc.get("claude"), grok=svc.get("grok"), pplx=svc.get("pplx"), deepseek=svc.get("deepseek")
+            )
+            score = (spd or 0.0) * 14.0 - (lat / 120.0)
+            if svc.get("yt"):
+                score += 35.0
+            if svc.get("x"):
+                score += 25.0
+            if svc.get("gpt"):
+                score += 35.0
+            if svc.get("claude"):
+                score += 20.0
+            if svc.get("grok"):
+                score += 15.0
+            if svc.get("pplx"):
+                score += 15.0
+            if svc.get("deepseek"):
+                score += 10.0
+            if gem_ok:
+                score += 35.0
+            if gemini and loc == "US":
+                score += 20.0
+            return {
+                "server": srv, "loc": loc, "latencyMs": lat, "speedMbps": spd,
+                "yt": svc.get("yt"), "x": svc.get("x"), "gpt": svc.get("gpt"),
+                "claude": svc.get("claude"), "grok": svc.get("grok"), "pplx": svc.get("pplx"), "deepseek": svc.get("deepseek"),
+                "gemini": gem_ok,
+                "score": score
+            }
 
         winners = []
-        with ThreadPoolExecutor(max_workers=min(len(mapped), 12)) as ex:
+        with ThreadPoolExecutor(max_workers=min(len(mapped), 5)) as ex:
             for res in ex.map(_test_one, mapped):
                 if res:
                     winners.append(res)
-        if gemini:
-            winners.sort(key=lambda r: r["latencyMs"] - (80 if r.get("loc") == "US" else 0))
-        else:
-            winners.sort(key=lambda r: r["latencyMs"])
+        winners.sort(key=lambda r: r.get("score", 0.0), reverse=True)
         return winners
     except Exception:
         return []
@@ -1613,10 +1695,7 @@ def generate_xray_config(outbound_obj, custom_routes=None, pool=None):
         if not us_server:
             with working_servers_lock:
                 gem_entries = [e for e in working_servers.values() if isinstance(e, dict) and e.get("gemini") and e.get("server") and not _server_cooldown(e["server"])]
-            gem_entries.sort(key=lambda e: (
-                0 if (e.get("loc") or "").upper() == "US" else (1 if "(ai)" in (e["server"].get("name") or "").lower() else 2),
-                e.get("latencyMs") if isinstance(e.get("latencyMs"), (int, float)) else 9999
-            ))
+            gem_entries.sort(key=lambda e: _entry_quality_score(e) + (150.0 if (e.get("loc") or "").upper() == "US" else 0.0), reverse=True)
             if gem_entries:
                 us_server = gem_entries[0]["server"]
         if not us_server:
@@ -1810,7 +1889,7 @@ def generate_xray_config(outbound_obj, custom_routes=None, pool=None):
         "policy": {
             "levels": {
                 "0": {
-                    "handshake": 3,
+                    "handshake": 6,
                     "connIdle": 300,
                     "uplinkOnly": 1,
                     "downlinkOnly": 2,
@@ -1819,7 +1898,7 @@ def generate_xray_config(outbound_obj, custom_routes=None, pool=None):
                     "statsUserDownlink": False
                 },
                 "8": {
-                    "handshake": 3,
+                    "handshake": 6,
                     "connIdle": 300,
                     "uplinkOnly": 1,
                     "downlinkOnly": 2,
@@ -2122,103 +2201,153 @@ def _mark_server_failure(server):
             server_failure_cache[server["raw"]] = time.time() + 180
 
 
-def recover_working_server(exclude_ids=None, preferred_iso=None, gemini=False, target_main=True):
+def recover_working_server(exclude_ids=None, preferred_iso=None, gemini=False, target_main=True, force_reselect=False):
     global locked_country, last_failover_event, consecutive_probe_failures
     exclude_ids = set(exclude_ids or [])
     with xray_lock:
-        with server_pool_lock:
-            pool = list(server_pool)
-        current = current_server or {}
-        current_raw = current.get("raw")
-        if target_main and current_raw and current_raw not in exclude_ids and current.get("id") not in exclude_ids:
-            if probe_exit_country(SOCKS_PORT, timeout=4.0).get("ok"):
-                remember_working_server(current, gemini=gemini)
-                return current
+        for attempt in range(2):
+            with server_pool_lock:
+                pool = list(server_pool)
+            current = current_server or {}
+            current_raw = current.get("raw")
+            if target_main and not preferred_iso and not force_reselect and current_raw and current_raw not in exclude_ids and current.get("id") not in exclude_ids:
+                with working_servers_lock:
+                    cur_entry = working_servers.get(current_raw, {})
+                    has_faster = any(
+                        (e.get("speedMbps") or 0) >= 10.0 and e.get("server", {}).get("raw") != current_raw
+                        for e in working_servers.values()
+                    )
+                cur_spd = cur_entry.get("speedMbps")
+                if not (isinstance(cur_spd, (int, float)) and cur_spd < 5.0 and has_faster):
+                    if probe_exit_country(SOCKS_PORT, timeout=4.0).get("ok"):
+                        remember_working_server(current, gemini=gemini)
+                        return current
 
-        candidates = []
-        seen = set()
-        for server in _working_candidates(pool, gemini=gemini):
-            raw = server.get("raw")
-            if not raw or raw in seen or raw in exclude_ids or server.get("id") in exclude_ids:
-                continue
-            if _server_cooldown(server):
-                continue
-            if preferred_iso and not gemini and country_of(server)[0] != preferred_iso:
-                continue
-            candidates.append(server)
-            seen.add(raw)
-
-        if not candidates and preferred_iso and not gemini:
-            for server in _working_candidates(pool, gemini=False):
+            candidates = []
+            seen = set()
+            for server in _working_candidates(pool, gemini=gemini):
                 raw = server.get("raw")
                 if not raw or raw in seen or raw in exclude_ids or server.get("id") in exclude_ids:
                     continue
                 if _server_cooldown(server):
                     continue
+                if preferred_iso and not gemini and country_of(server)[0] != preferred_iso:
+                    continue
                 candidates.append(server)
                 seen.add(raw)
 
-        if gemini:
-            with country_check_lock:
-                cached = [r for r in (country_check_state.get("results") or []) if r.get("full") and r.get("geminiOk")]
-            preferred = []
-            for result in cached:
-                server = next((s for s in pool if s.get("id") == result.get("bestServerId")), None)
-                if server and server.get("raw") in seen:
-                    preferred.append(server)
-            tcp_cands = [s for s in candidates if (s.get("proto") or "").lower() not in ("hy2", "hysteria2") and "обход" not in (s.get("name") or "").lower()]
-            us_nodes = [s for s in tcp_cands if country_of(s)[0] == "US" and s not in preferred][:4]
-            ai_nodes = [s for s in tcp_cands if "(ai)" in (s.get("name") or "").lower() and s not in preferred and s not in us_nodes]
-            eu_nodes = [s for s in tcp_cands if country_of(s)[0] in ("DE", "NL", "FI", "GB", "SE", "BG", "LV", "CH", "PL", "FR") and s not in preferred and s not in us_nodes and s not in ai_nodes]
-            rest_nodes = [s for s in candidates if s not in preferred and s not in us_nodes and s not in ai_nodes and s not in eu_nodes]
-            candidates = preferred + us_nodes + ai_nodes + eu_nodes + rest_nodes
-        else:
-            tcp_nodes = [s for s in candidates if (s.get("proto") or "").lower() not in ("hy2", "hysteria2")]
-            hy_nodes = [s for s in candidates if (s.get("proto") or "").lower() in ("hy2", "hysteria2")]
-            ai_nodes = [s for s in tcp_nodes if "(AI)" in (s.get("name") or "") and "обход" not in (s.get("name") or "").lower()]
-            normal_nodes = [s for s in tcp_nodes if s not in ai_nodes and "обход" not in (s.get("name") or "").lower()]
-            bypass_nodes = [s for s in tcp_nodes if s not in ai_nodes and s not in normal_nodes]
-            candidates = ai_nodes + normal_nodes + bypass_nodes + hy_nodes
+            if not candidates and preferred_iso and not gemini:
+                for server in pool:
+                    raw = server.get("raw")
+                    if not raw or raw in seen or raw in exclude_ids or server.get("id") in exclude_ids:
+                        continue
+                    if country_of(server)[0] == preferred_iso:
+                        candidates.append(server)
+                        seen.add(raw)
 
-        top_batch = candidates[:14]
-        if top_batch:
-            with log_lock:
-                log_buffer.append(f"[Recovery] Fast batch-probing {len(top_batch)} candidates (gemini={gemini})...")
-            winners = probe_batch_candidates(top_batch, timeout=5.5, gemini=gemini)
-            for w in winners:
-                candidate = w["server"]
-                lat = w.get("latencyMs")
-                loc = w.get("loc")
-                if not target_main:
-                    remember_working_server(candidate, gemini=True, latency_ms=lat, loc=loc)
-                    return candidate
-                ok, msg = start_xray(candidate, validate_connectivity=False)
-                if not ok:
-                    _mark_server_failure(candidate)
-                    continue
-                locked_country = loc or country_of(candidate)[0]
-                update_exit_country(locked_country)
-                consecutive_probe_failures = 0
-                last_failover_event = {
-                    "from": current.get("id"),
-                    "fromName": current.get("name"),
-                    "to": candidate.get("id"),
-                    "toName": candidate.get("name"),
-                    "reason": "dead_node" if exclude_ids else "manual_select",
-                    "countryChanged": current_raw != candidate.get("raw"),
-                    "at": int(time.time())
-                }
-                save_state()
-                remember_working_server(candidate, gemini=gemini, latency_ms=lat, loc=loc)
+            if gemini:
+                with country_check_lock:
+                    cached = [r for r in (country_check_state.get("results") or []) if r.get("full") and r.get("geminiOk")]
+                preferred = []
+                for result in cached:
+                    server = next((s for s in pool if s.get("id") == result.get("bestServerId")), None)
+                    if server and server.get("raw") in seen:
+                        preferred.append(server)
+                saved_fast = []
+                with working_servers_lock:
+                    for raw_k, entry in sorted(working_servers.items(), key=lambda kv: _entry_quality_score(kv[1]), reverse=True):
+                        srv = entry.get("server")
+                        if srv and srv.get("raw") in seen and entry.get("gemini") and srv not in preferred:
+                            saved_fast.append(srv)
+                tcp_cands = [s for s in candidates if (s.get("proto") or "").lower() not in ("hy2", "hysteria2") and "обход" not in (s.get("name") or "").lower()]
+                us_nodes = [s for s in tcp_cands if country_of(s)[0] == "US" and s not in preferred and s not in saved_fast][:4]
+                ai_nodes = [s for s in tcp_cands if "(ai)" in (s.get("name") or "").lower() and s not in preferred and s not in saved_fast and s not in us_nodes]
+                eu_nodes = [s for s in tcp_cands if country_of(s)[0] in ("EE", "SE", "DE", "NL", "FI", "PL", "GB", "CH", "LV", "LT", "FR", "BG") and s not in preferred and s not in saved_fast and s not in us_nodes and s not in ai_nodes]
+                rest_nodes = [s for s in candidates if s not in preferred and s not in saved_fast and s not in us_nodes and s not in ai_nodes and s not in eu_nodes]
+                candidates = preferred + saved_fast + us_nodes + ai_nodes + eu_nodes + rest_nodes
+            elif preferred_iso:
+                with working_servers_lock:
+                    saved_map = dict(working_servers)
+                def _country_sort_key(s):
+                    ent = saved_map.get(s.get("raw"), {})
+                    if ent:
+                        return -_entry_quality_score(ent)
+                    nm = (s.get("name") or "").lower()
+                    pr = (s.get("proto") or "").lower()
+                    pen = 100 if "обход" in nm else 0
+                    if pr in ("hy2", "hysteria2"):
+                        pen += 40
+                    if "(ai)" in nm:
+                        pen -= 20
+                    return pen
+                candidates.sort(key=_country_sort_key)
+            else:
+                with working_servers_lock:
+                    saved_map = dict(working_servers)
+                known = [s for s in candidates if s.get("raw") in saved_map]
+                known.sort(key=lambda s: _entry_quality_score(saved_map.get(s.get("raw"), {})), reverse=True)
+                unknown = [s for s in candidates if s.get("raw") not in saved_map]
+                tcp_nodes = [s for s in unknown if (s.get("proto") or "").lower() not in ("hy2", "hysteria2")]
+                hy_nodes = [s for s in unknown if (s.get("proto") or "").lower() in ("hy2", "hysteria2")]
+                ai_nodes = [s for s in tcp_nodes if "(AI)" in (s.get("name") or "") and "обход" not in (s.get("name") or "").lower()]
+                normal_nodes = [s for s in tcp_nodes if s not in ai_nodes and "обход" not in (s.get("name") or "").lower()]
+                bypass_nodes = [s for s in tcp_nodes if s not in ai_nodes and s not in normal_nodes]
+                candidates = known + ai_nodes + normal_nodes + bypass_nodes + hy_nodes
+
+            batch_limit = 16 if preferred_iso else 14
+            top_batch = candidates[:batch_limit]
+            allow_ru = (preferred_iso == "RU")
+            if top_batch:
                 with log_lock:
-                    log_buffer.append(f"[Recovery] Switched successfully to {candidate.get('id')} ({candidate.get('name')}, {lat}ms)")
-                return candidate
+                    log_buffer.append(f"[Recovery] Fast batch-probing {len(top_batch)} candidates (iso={preferred_iso or 'any'}, gemini={gemini})...")
+                winners = probe_batch_candidates(top_batch, timeout=5.5, gemini=gemini, measure_speed=True, check_services=True, allow_ru=allow_ru)
+                for w in winners:
+                    candidate = w["server"]
+                    lat = w.get("latencyMs")
+                    spd = w.get("speedMbps")
+                    loc = w.get("loc")
+                    if not target_main:
+                        remember_working_server(candidate, gemini=True, latency_ms=lat, loc=loc, speed_mbps=spd, yt=w.get("yt"), x=w.get("x"), gpt=w.get("gpt"))
+                        return candidate
+                    ok, msg = start_xray(candidate, validate_connectivity=False)
+                    if not ok:
+                        _mark_server_failure(candidate)
+                        continue
+                    locked_country = loc or country_of(candidate)[0]
+                    update_exit_country(locked_country)
+                    consecutive_probe_failures = 0
+                    last_failover_event = {
+                        "from": current.get("id"),
+                        "fromName": current.get("name"),
+                        "to": candidate.get("id"),
+                        "toName": candidate.get("name"),
+                        "reason": "country_select" if preferred_iso else ("dead_node" if exclude_ids else "manual_select"),
+                        "countryChanged": current_raw != candidate.get("raw"),
+                        "at": int(time.time())
+                    }
+                    save_state()
+                    remember_working_server(
+                        candidate, gemini=bool(gemini or w.get("gemini")), latency_ms=lat, loc=loc, speed_mbps=spd,
+                        yt=w.get("yt"), x=w.get("x"), gpt=w.get("gpt"),
+                        claude=w.get("claude"), grok=w.get("grok"), pplx=w.get("pplx"), deepseek=w.get("deepseek")
+                    )
+                    with log_lock:
+                        log_buffer.append(f"[Recovery] Switched to {candidate.get('id')} ({candidate.get('name')}, {lat}ms, {spd or '?'} Mbps)")
+                    return candidate
 
-        # 2. Sequential fallback if batch did not succeed
-        for candidate in candidates[8:24]:
+            if attempt == 0 and subscription_url:
+                with log_lock:
+                    log_buffer.append("[Recovery] Batch returned 0 winners — forcing subscription refresh...")
+                ok_ref, _ = refresh_subscription_pool(force=True)
+                if ok_ref:
+                    exclude_ids = set()
+                    continue
+            break
+
+        for candidate in candidates[14:26]:
             with log_lock:
                 log_buffer.append(f"[Failover] Checking fallback {candidate.get('name')}")
-            if not validate_connectivity_for(candidate, timeout=4.0, gemini=gemini):
+            if not validate_connectivity_for(candidate, timeout=4.5, gemini=gemini):
                 _mark_server_failure(candidate)
                 continue
             if not target_main:
@@ -2245,7 +2374,7 @@ def recover_working_server(exclude_ids=None, preferred_iso=None, gemini=False, t
                 "at": int(time.time())
             }
             save_state()
-            remember_working_server(candidate, gemini=gemini)
+            remember_working_server(candidate, gemini=gemini, loc=locked_country, latency_ms=info.get("latencyMs"))
             return candidate
     return None
 
@@ -2270,7 +2399,7 @@ def watchdog_loop():
                     if current_server:
                         start_xray(current_server, validate_connectivity=False)
                         continue
-            if now - last_sub_check >= 14400:
+            if now - last_sub_check >= 1800:
                 last_sub_check = now
                 threading.Thread(target=refresh_subscription_pool, kwargs={"force": True}, daemon=True).start()
             if not current_server:
@@ -2533,6 +2662,114 @@ def probe_gemini(port, timeout=6.0):
     blocked = r["ok"] and any(marker in low for marker in GEMINI_BLOCK_MARKERS)
     return {"ok": r["ok"] and not blocked, "httpOk": r["ok"], "blocked": blocked, "latencyMs": r["latencyMs"]}
 
+
+_speed_probe_sem = threading.Semaphore(1)
+
+
+def probe_services(port, timeout=6.0):
+    hdr = "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0\r\nAccept: */*\r\n"
+    out = {"yt": False, "x": False, "gpt": False, "claude": False, "grok": False, "pplx": False, "deepseek": False}
+    try:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            f_yt = ex.submit(probe_via_socks, port, "www.youtube.com", "/", timeout, 512, hdr)
+            f_x = ex.submit(probe_via_socks, port, "x.com", "/", timeout, 512, hdr)
+            f_gpt = ex.submit(probe_via_socks, port, "chatgpt.com", "/", timeout, 512, hdr)
+            f_claude = ex.submit(probe_via_socks, port, "claude.ai", "/", timeout, 512, hdr)
+            f_grok = ex.submit(probe_via_socks, port, "grok.com", "/", timeout, 512, hdr)
+            f_pplx = ex.submit(probe_via_socks, port, "www.perplexity.ai", "/", timeout, 512, hdr)
+            f_ds = ex.submit(probe_via_socks, port, "chat.deepseek.com", "/", timeout, 512, hdr)
+            out["yt"] = bool(f_yt.result().get("ok"))
+            out["x"] = bool(f_x.result().get("ok"))
+            out["gpt"] = bool(f_gpt.result().get("ok"))
+            out["claude"] = bool(f_claude.result().get("ok"))
+            out["grok"] = bool(f_grok.result().get("ok"))
+            out["pplx"] = bool(f_pplx.result().get("ok"))
+            out["deepseek"] = bool(f_ds.result().get("ok"))
+    except Exception:
+        pass
+    return out
+
+
+def probe_speed(port, size_bytes=500000, timeout=8.0):
+    sock = None
+    with _speed_probe_sem:
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+            sock.sendall(b"\x05\x01\x00")
+            if sock.recv(2) != b"\x05\x00":
+                return None
+            host = b"speed.cloudflare.com"
+            sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + (443).to_bytes(2, "big"))
+            rh = b""
+            while len(rh) < 4:
+                chunk = sock.recv(4 - len(rh))
+                if not chunk:
+                    return None
+                rh += chunk
+            if rh[1] != 0:
+                return None
+            atyp = rh[3]
+            if atyp == 1:
+                rem = 6
+            elif atyp == 3:
+                lb = sock.recv(1)
+                if not lb:
+                    return None
+                rem = lb[0] + 2
+            elif atyp == 4:
+                rem = 18
+            else:
+                return None
+            while rem > 0:
+                chunk = sock.recv(rem)
+                if not chunk:
+                    break
+                rem -= len(chunk)
+            if ssl is None:
+                return None
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            ss = ctx.wrap_socket(sock, server_hostname="speed.cloudflare.com")
+            sock = None
+            ss.settimeout(timeout)
+            req = f"GET /__down?bytes={int(size_bytes)} HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n".encode("ascii")
+            ss.sendall(req)
+            total = 0
+            header_done = False
+            buf = b""
+            t_dl = None
+            while True:
+                chunk = ss.recv(32768)
+                if not chunk:
+                    break
+                if not header_done:
+                    buf += chunk
+                    idx = buf.find(b"\r\n\r\n")
+                    if idx != -1:
+                        header_done = True
+                        t_dl = time.time()
+                        total += len(buf) - (idx + 4)
+                        buf = b""
+                else:
+                    total += len(chunk)
+            try:
+                ss.close()
+            except Exception:
+                pass
+            if not t_dl or total < 50000:
+                return None
+            dt = max(0.05, time.time() - t_dl)
+            return round((total * 8 / dt) / 1e6, 1)
+        except Exception:
+            return None
+        finally:
+            if sock:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
 def verify_us_tunnel():
     """Probe the US inbound's real exit country. A node that is only *named*
     US must never be reported as a working US tunnel."""
@@ -2656,7 +2893,13 @@ def load_country_check_cache():
 
 def _finish_country_check(results):
     global country_check_state
-    results.sort(key=lambda e: (not e["full"], e["latencyMs"] if e["latencyMs"] is not None else 10 ** 9, e["name"]))
+    results.sort(key=lambda e: (
+        not e.get("full"),
+        not e.get("working"),
+        -(e.get("speedMbps") or 0.0),
+        e["latencyMs"] if e["latencyMs"] is not None else 10 ** 9,
+        e["name"]
+    ))
     with country_check_lock:
         progress = country_check_state.get("progress", {"done": 0, "total": 0})
         snapshot = {"state": "done", "progress": progress, "results": results, "finishedAt": int(time.time())}
@@ -2671,7 +2914,7 @@ def _cleanup_stale_probe_dirs():
     try:
         tmp = tempfile.gettempdir()
         for name in os.listdir(tmp):
-            if name.startswith("westprobe_"):
+            if name.startswith("westprobe_") or name.startswith("westbatch_"):
                 shutil.rmtree(os.path.join(tmp, name), ignore_errors=True)
     except Exception:
         pass
@@ -2705,7 +2948,17 @@ def _run_country_check_inner():
             continue
         by_country.setdefault(iso, {"name": cname, "items": []})["items"].append(s)
 
-    results_map = {iso: {"code": iso, "name": grp["name"], "full": False, "bestServerId": None, "bestServerName": None, "latencyMs": None, "exitCountry": None, "geminiOk": False, "nodesChecked": 0, "reason": None} for iso, grp in by_country.items()}
+    results_map = {
+        iso: {
+            "code": iso, "name": grp["name"], "full": False, "working": False,
+            "bestServerId": None, "bestServerName": None, "latencyMs": None,
+            "speedMbps": None, "exitCountry": None, "geminiOk": False,
+            "ytOk": False, "xOk": False, "gptOk": False,
+            "claudeOk": False, "grokOk": False, "pplxOk": False, "deepseekOk": False,
+            "nodesChecked": 0, "reason": None
+        }
+        for iso, grp in by_country.items()
+    }
 
     if not by_country:
         _finish_country_check([])
@@ -2715,8 +2968,8 @@ def _run_country_check_inner():
         country_check_state = {"state": "running", "progress": {"done": 0, "total": 0}, "results": [], "finishedAt": None}
 
     ping_res = {}
-    with ThreadPoolExecutor(max_workers=30) as ex:
-        futs = {ex.submit(tcp_ping, s.get("host"), s.get("port", 443), 1.5): s.get("id") for s in pool}
+    with ThreadPoolExecutor(max_workers=32) as ex:
+        futs = {ex.submit(tcp_ping, s.get("host"), s.get("port", 443), 1.8): s.get("id") for s in pool}
         for fut, sid in futs.items():
             try:
                 ping_res[sid] = fut.result()
@@ -2728,221 +2981,217 @@ def _run_country_check_inner():
         if lat is None:
             return 10 ** 9
         penalty = 0
-        if "обход" in (s.get("name") or "").lower():
-            penalty += 200
-        if "(ai)" in (s.get("name") or "").lower():
-            penalty -= 100
+        nm = (s.get("name") or "").lower()
+        pr = (s.get("proto") or "").lower()
+        if "обход" in nm:
+            penalty += 150
+        if pr in ("hy2", "hysteria2"):
+            penalty += 50
+        if "(ai)" in nm:
+            penalty -= 80
         return lat + penalty
 
-    probe_nodes = []
-    port_cursor = PROBE_PORT_BASE
+    probe_candidates = []
     for iso in sorted(by_country.keys()):
         items = sorted(by_country[iso]["items"], key=node_score)
-        picked = [s for s in items if ping_res.get(s.get("id")) is not None][:3]
+        picked = [s for s in items if ping_res.get(s.get("id")) is not None][:4]
+        if not picked:
+            picked = items[:2]
         for s in picked:
-            while port_cursor < PROBE_PORT_BASE + 250 and not can_bind_port(port_cursor):
-                port_cursor += 1
-            if port_cursor >= PROBE_PORT_BASE + 250:
-                break
-            probe_nodes.append({"port": port_cursor, "iso": iso, "countryName": by_country[iso]["name"], "server": s})
-            port_cursor += 1
+            ob = parse_link_to_outbound(s.get("raw"))
+            if ob:
+                probe_candidates.append({"iso": iso, "countryName": by_country[iso]["name"], "server": s})
 
-    direct_ob = {"protocol": "freedom", "tag": "direct"}
-    _apply_interface(direct_ob)
-    inbounds, outbounds, rules = [], [direct_ob], []
-    valid_nodes = []
-    for n in probe_nodes:
-        srv = n["server"]
-        ob = parse_link_to_outbound(srv.get("raw"))
-        if not ob:
-            continue
-        tag = f"probe_{n['port']}"
-        ob["tag"] = tag
-        ob["mux"] = {"enabled": False, "concurrency": -1}
-        _apply_interface(ob)
-        outbounds.append(ob)
-        inbounds.append({
-            "tag": tag + "_in",
-            "protocol": "socks",
-            "listen": "127.0.0.1",
-            "port": n["port"],
-            "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
-            "settings": {"udp": False, "auth": "noauth", "userLevel": 0}
-        })
-        rules.append({"type": "field", "inboundTag": [tag + "_in"], "outboundTag": tag})
-        valid_nodes.append(n)
-
-    if not valid_nodes:
+    if not probe_candidates:
         for entry in results_map.values():
-            entry["reason"] = "Нет узлов с TCP-доступом"
+            entry["reason"] = "Нет узлов с корректной конфигурацией"
         _finish_country_check(list(results_map.values()))
         return
 
-    probe_cfg = {
-        "log": {"loglevel": "none"},
-        "dns": _build_dns_config(),
-        "inbounds": inbounds,
-        "outbounds": outbounds,
-        "routing": {"domainStrategy": "AsIs", "rules": rules}
-    }
-
     with country_check_lock:
-        country_check_state["progress"] = {"done": 0, "total": len(valid_nodes)}
+        country_check_state["progress"] = {"done": 0, "total": len(probe_candidates)}
 
-    probe_dir = tempfile.mkdtemp(prefix="westprobe_")
-    proc = None
-    try:
-        cfg_path = os.path.join(probe_dir, "probe_config.json")
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(probe_cfg, f, ensure_ascii=False)
-        proc = subprocess.Popen(
-            [XRAY_EXE, "run", "--path", cfg_path, "--asset-dir", CORE_DIR],
-            creationflags=CREATION_FLAGS,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE
-        )
-        err_lines = deque(maxlen=20)
-        def _drain_err(stream):
-            try:
-                for line in iter(stream.readline, b""):
-                    t = line.decode("utf-8", "ignore").strip()
-                    if t:
-                        err_lines.append(t)
-            except Exception:
-                pass
-        threading.Thread(target=_drain_err, args=(proc.stderr,), daemon=True).start()
-
-        first_port = valid_nodes[0]["port"]
-        booted = False
-        deadline = time.time() + 6.0
-        while time.time() < deadline:
-            if proc.poll() is not None:
-                break
-            if is_port_listening(first_port):
-                booted = True
-                break
-            time.sleep(0.15)
-        if not booted:
-            err_text = " ".join(list(err_lines)[-3:])
-            # Isolate the offending outbound: drop nodes until the core starts.
-            # One malformed subscription entry must not void the whole check.
-            dropped = 0
-            while valid_nodes and dropped < 8:
-                valid_nodes.pop()
-                dropped += 1
-                if not valid_nodes:
-                    break
-                inbounds, outbounds, rules = [], [], []
-                for n in valid_nodes:
-                    ob = parse_link_to_outbound(n["server"].get("raw"))
-                    if not ob:
-                        continue
-                    tag = f"probe_{n['port']}"
-                    ob["tag"] = tag
-                    ob["mux"] = {"enabled": False, "concurrency": -1}
-                    _apply_interface(ob)
-                    outbounds.append(ob)
-                    inbounds.append({"tag": tag + "_in", "protocol": "socks", "listen": "127.0.0.1", "port": n["port"],
-                                     "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
-                                     "settings": {"udp": False, "auth": "noauth", "userLevel": 0}})
-                    rules.append({"type": "field", "inboundTag": [tag + "_in"], "outboundTag": tag})
-                probe_cfg["inbounds"] = inbounds
-                probe_cfg["outbounds"] = [direct_ob] + outbounds
-                probe_cfg["routing"]["rules"] = rules
-                with open(cfg_path, "w", encoding="utf-8") as f:
-                    json.dump(probe_cfg, f, ensure_ascii=False)
-                try:
-                    proc.terminate(); proc.wait(timeout=2)
-                except Exception:
-                    pass
-                err_lines.clear()
-                proc = subprocess.Popen([XRAY_EXE, "run", "--path", cfg_path, "--asset-dir", CORE_DIR],
-                    creationflags=CREATION_FLAGS, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                threading.Thread(target=_drain_err, args=(proc.stderr,), daemon=True).start()
-                deadline = time.time() + 6.0
-                while time.time() < deadline:
-                    if proc.poll() is not None:
-                        break
-                    if is_port_listening(valid_nodes[0]["port"]):
-                        booted = True
-                        break
-                    time.sleep(0.15)
-                if booted:
-                    err_text = " ".join(list(err_lines)[-3:])
-                    break
-            if not booted:
-                for entry in results_map.values():
-                    entry["reason"] = "Тестовое ядро не запустилось: " + (err_text or "неизвестная ошибка")
-                _finish_country_check(list(results_map.values()))
-                return
-        time.sleep(0.4)
-
-        def probe_node(n):
-            out = {"iso": n["iso"], "id": n["server"].get("id"), "name": n["server"].get("name"), "traffic": False, "gemini": False, "blocked": False, "loc": None, "latency": None}
-            cf = probe_exit_country(n["port"], timeout=5.0)
-            out["traffic"] = cf["ok"]
-            out["loc"] = cf.get("loc")
-            out["latency"] = cf.get("latencyMs")
-            if cf["ok"]:
-                g = probe_gemini(n["port"], timeout=7.0)
-                out["gemini"] = g["ok"]
-                out["blocked"] = g.get("blocked", False)
-            with country_check_lock:
-                if country_check_state.get("state") == "running":
-                    country_check_state["progress"]["done"] += 1
-            return out
-
-        node_results = []
-        with ThreadPoolExecutor(max_workers=16) as ex:
-            futs = [ex.submit(probe_node, n) for n in valid_nodes]
-            for fut in futs:
-                try:
-                    node_results.append(fut.result())
-                except Exception:
-                    pass
-
-        for r in node_results:
-            entry = results_map.get(r["iso"])
-            if not entry:
+    node_results = []
+    BATCH_SIZE = 10
+    for b_start in range(0, len(probe_candidates), BATCH_SIZE):
+        batch = probe_candidates[b_start:b_start + BATCH_SIZE]
+        ports = _acquire_probe_port(count=len(batch))
+        if not ports:
+            continue
+        direct_ob = {"protocol": "freedom", "tag": "direct"}
+        _apply_interface(direct_ob)
+        inbounds, outbounds, rules = [], [direct_ob], []
+        mapped = []
+        for item, port in zip(batch, ports):
+            srv = item["server"]
+            ob = parse_link_to_outbound(srv.get("raw"))
+            if not ob:
                 continue
-            entry["nodesChecked"] += 1
-            loc_ok = (not r["loc"]) or (r["loc"] == r["iso"])
-            if r["traffic"] and r["gemini"] and loc_ok:
-                if not entry["full"] or (r["latency"] is not None and (entry["latencyMs"] is None or r["latency"] < entry["latencyMs"])):
-                    entry["full"] = True
-                    entry["bestServerId"] = r["id"]
-                    entry["bestServerName"] = r["name"]
-                    entry["latencyMs"] = r["latency"]
-                    entry["exitCountry"] = r["loc"] or r["iso"]
-                    entry["geminiOk"] = True
-                    entry["reason"] = None
+            tag = f"probe_{port}"
+            ob["tag"] = tag
+            ob["mux"] = {"enabled": False, "concurrency": -1}
+            _apply_interface(ob)
+            outbounds.append(ob)
+            inbounds.append({
+                "tag": tag + "_in",
+                "protocol": "socks",
+                "listen": "127.0.0.1",
+                "port": port,
+                "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
+                "settings": {"udp": False, "auth": "noauth", "userLevel": 0}
+            })
+            rules.append({"type": "field", "inboundTag": [tag + "_in"], "outboundTag": tag})
+            mapped.append({**item, "port": port})
 
-        for iso, entry in results_map.items():
-            if entry["full"]:
-                continue
-            checked = [r for r in node_results if r["iso"] == iso]
-            if not checked:
-                entry["reason"] = "Нет узлов с TCP-доступом"
-            elif any(r["blocked"] for r in checked):
-                entry["reason"] = "Gemini заблокирован в этом регионе"
-            elif any(r["traffic"] for r in checked):
-                mism = next((r["loc"] for r in checked if r["traffic"] and r["loc"] and r["loc"] != iso), None)
-                entry["reason"] = f"Страна выхода не совпадает (фактически {mism})" if mism else "Трафик проходит, но Gemini не открывается"
+        if not mapped:
+            _release_probe_port(ports)
+            continue
+
+        probe_cfg = {
+            "log": {"loglevel": "none"},
+            "dns": _build_dns_config(),
+            "policy": {"levels": {"0": {"handshake": 6, "connIdle": 20}, "8": {"handshake": 6, "connIdle": 20}}},
+            "inbounds": inbounds,
+            "outbounds": outbounds,
+            "routing": {"domainStrategy": "AsIs", "rules": rules}
+        }
+        probe_dir = tempfile.mkdtemp(prefix="westprobe_")
+        proc = None
+        try:
+            cfg_path = os.path.join(probe_dir, "probe_config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(probe_cfg, f, ensure_ascii=False)
+            proc = subprocess.Popen(
+                [XRAY_EXE, "run", "--path", cfg_path, "--asset-dir", CORE_DIR],
+                creationflags=CREATION_FLAGS,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+            first_port = mapped[0]["port"]
+            booted = False
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    break
+                if is_port_listening(first_port):
+                    booted = True
+                    break
+                time.sleep(0.1)
+            if booted:
+                time.sleep(0.25)
+
+                def probe_node(n):
+                    srv = n["server"]
+                    out = {
+                        "iso": n["iso"], "server": srv, "id": srv.get("id"), "name": srv.get("name"),
+                        "traffic": False, "gemini": False, "blocked": False,
+                        "yt": False, "x": False, "gpt": False,
+                        "claude": False, "grok": False, "pplx": False, "deepseek": False,
+                        "loc": None, "latency": None, "speed": None
+                    }
+                    cf = probe_exit_country(n["port"], timeout=7.5)
+                    out["traffic"] = cf["ok"]
+                    out["loc"] = cf.get("loc")
+                    out["latency"] = cf.get("latencyMs")
+                    if cf["ok"]:
+                        g = probe_gemini(n["port"], timeout=7.5)
+                        out["gemini"] = g["ok"]
+                        out["blocked"] = g.get("blocked", False)
+                        svc = probe_services(n["port"], timeout=6.0)
+                        out["yt"] = svc["yt"]
+                        out["x"] = svc["x"]
+                        out["gpt"] = svc["gpt"]
+                        out["claude"] = svc["claude"]
+                        out["grok"] = svc["grok"]
+                        out["pplx"] = svc["pplx"]
+                        out["deepseek"] = svc["deepseek"]
+                        spd = probe_speed(n["port"], size_bytes=500000, timeout=8.0)
+                        out["speed"] = spd
+                        if not (out["loc"] == "RU" and n["iso"] != "RU"):
+                            remember_working_server(
+                                srv, gemini=out["gemini"], latency_ms=out["latency"], loc=out["loc"],
+                                speed_mbps=spd, yt=out["yt"], x=out["x"], gpt=out["gpt"],
+                                claude=out["claude"], grok=out["grok"], pplx=out["pplx"], deepseek=out["deepseek"]
+                            )
+                    with country_check_lock:
+                        if country_check_state.get("state") == "running":
+                            country_check_state["progress"]["done"] += 1
+                    return out
+
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    futs = [ex.submit(probe_node, n) for n in mapped]
+                    for fut in futs:
+                        try:
+                            node_results.append(fut.result())
+                        except Exception:
+                            pass
             else:
-                entry["reason"] = "Узлы не пропускают реальный трафик"
-
-        _finish_country_check(list(results_map.values()))
-    finally:
-        if proc:
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except Exception:
+                with country_check_lock:
+                    if country_check_state.get("state") == "running":
+                        country_check_state["progress"]["done"] += len(mapped)
+        finally:
+            if proc:
                 try:
-                    proc.kill()
+                    proc.terminate()
+                    proc.wait(timeout=2)
                 except Exception:
-                    pass
-        shutil.rmtree(probe_dir, ignore_errors=True)
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            shutil.rmtree(probe_dir, ignore_errors=True)
+            _release_probe_port(ports)
+
+    for r in node_results:
+        entry = results_map.get(r["iso"])
+        if not entry:
+            continue
+        entry["nodesChecked"] += 1
+        if not r["traffic"]:
+            continue
+        if r["loc"] == "RU" and r["iso"] != "RU":
+            continue
+        loc_ok = (not r["loc"]) or (r["loc"] == r["iso"])
+        is_full = bool(r["gemini"] and loc_ok and (r["yt"] or r["x"] or r["gpt"]))
+        ai_cnt = sum(1 for k in ("gemini", "gpt", "claude", "grok", "pplx", "deepseek") if r.get(k))
+        cand_score = (r.get("speed") or 0.0) * 14.0 - ((r.get("latency") or 9999) / 100.0) + (80.0 if is_full else 0.0) + (40.0 if loc_ok else 0.0) + ai_cnt * 10.0
+        cur_score = (entry.get("speedMbps") or 0.0) * 14.0 - ((entry.get("latencyMs") or 9999) / 100.0) + (80.0 if entry.get("full") else 0.0)
+        if (not entry["working"]) or (cand_score > cur_score):
+            entry["working"] = True
+            entry["full"] = is_full
+            entry["bestServerId"] = r["id"]
+            entry["bestServerName"] = r["name"]
+            entry["latencyMs"] = r["latency"]
+            entry["speedMbps"] = r.get("speed")
+            entry["exitCountry"] = r["loc"] or r["iso"]
+            entry["geminiOk"] = bool(r["gemini"])
+            entry["ytOk"] = bool(r["yt"])
+            entry["xOk"] = bool(r["x"])
+            entry["gptOk"] = bool(r["gpt"])
+            entry["claudeOk"] = bool(r.get("claude"))
+            entry["grokOk"] = bool(r.get("grok"))
+            entry["pplxOk"] = bool(r.get("pplx"))
+            entry["deepseekOk"] = bool(r.get("deepseek"))
+            entry["reason"] = None if is_full else (
+                f"Выход через {r['loc']}" if not loc_ok else (
+                    "Gemini недоступен, но остальные сервисы работают" if not r["gemini"] else None
+                )
+            )
+
+    for iso, entry in results_map.items():
+        if entry["full"] or entry["working"]:
+            continue
+        checked = [r for r in node_results if r["iso"] == iso]
+        if not checked:
+            entry["reason"] = "Нет узлов с доступом"
+        elif any(r["traffic"] and r["loc"] == "RU" and iso != "RU" for r in checked):
+            entry["reason"] = "Узел выходит через RU вместо выбранной страны"
+        elif any(r["blocked"] for r in checked):
+            entry["reason"] = "Gemini заблокирован в этом регионе"
+        else:
+            entry["reason"] = "Узлы не пропускают реальный трафик"
+
+    _finish_country_check(list(results_map.values()))
 
 class CoreHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -2976,8 +3225,13 @@ class CoreHandler(BaseHTTPRequestHandler):
             is_running = (xray_process is not None and xray_process.poll() is None) or is_port_listening(SOCKS_PORT)
             with country_check_lock:
                 full_count = len([r for r in (country_check_state.get("results") or []) if r.get("full")])
+                working_count = len([r for r in (country_check_state.get("results") or []) if r.get("working") or r.get("full")])
                 check_state = country_check_state.get("state")
                 check_finished = country_check_state.get("finishedAt")
+            cur_meta = {}
+            if current_server and current_server.get("raw"):
+                with working_servers_lock:
+                    cur_meta = working_servers.get(current_server["raw"], {})
             resp = {
                 "online": True,
                 "xrayRunning": is_running,
@@ -2997,13 +3251,32 @@ class CoreHandler(BaseHTTPRequestHandler):
                 "exitMismatch": exit_mismatch,
                 "usExitCountry": us_exit_country,
                 "usDeclaredCountry": us_declared_country,
-                "countryCheck": {"state": check_state, "finishedAt": check_finished, "fullCount": full_count}
+                "speedMbps": cur_meta.get("speedMbps"),
+                "countryCheck": {"state": check_state, "finishedAt": check_finished, "fullCount": full_count, "workingCount": working_count}
             }
             self.send_json(200, resp)
 
         elif path == "/servers":
             with server_pool_lock:
                 pool_copy = list(server_pool)
+            with working_servers_lock:
+                ws_meta = {}
+                for s in pool_copy:
+                    ent = working_servers.get(s.get("raw"))
+                    if ent:
+                        ws_meta[s.get("id")] = {
+                            "speedMbps": ent.get("speedMbps"),
+                            "latencyMs": ent.get("latencyMs"),
+                            "loc": ent.get("loc"),
+                            "gemini": ent.get("gemini"),
+                            "yt": ent.get("yt"),
+                            "x": ent.get("x"),
+                            "gpt": ent.get("gpt"),
+                            "claude": ent.get("claude"),
+                            "grok": ent.get("grok"),
+                            "pplx": ent.get("pplx"),
+                            "deepseek": ent.get("deepseek")
+                        }
             sub_info = ""
             try:
                 if os.path.exists(SUB_META_FILE):
@@ -3015,6 +3288,7 @@ class CoreHandler(BaseHTTPRequestHandler):
             self.send_json(200, {
                 "success": True,
                 "servers": pool_copy,
+                "workingMeta": ws_meta,
                 "subscriptionUrl": subscription_url,
                 "subInfo": sub_info
             })
@@ -3038,9 +3312,26 @@ class CoreHandler(BaseHTTPRequestHandler):
             if not is_port_listening(SOCKS_PORT):
                 self.send_json(200, {"success": True, "active": False})
                 return
-            info = probe_exit_country(SOCKS_PORT, timeout=4.0)
+            info = probe_exit_country(SOCKS_PORT, timeout=4.5)
+            svc = {"yt": False, "x": False, "gpt": False, "claude": False, "grok": False, "pplx": False, "deepseek": False}
+            spd = None
             if info["ok"]:
-                gem = probe_gemini(US_SOCKS_PORT, timeout=15.0) if is_port_listening(US_SOCKS_PORT) else probe_gemini(SOCKS_PORT, timeout=15.0)
+                gem = probe_gemini(US_SOCKS_PORT, timeout=12.0) if is_port_listening(US_SOCKS_PORT) else probe_gemini(SOCKS_PORT, timeout=12.0)
+                svc = probe_services(SOCKS_PORT, timeout=5.0)
+                if current_server and current_server.get("raw"):
+                    with working_servers_lock:
+                        ent = working_servers.get(current_server["raw"], {})
+                        spd = ent.get("speedMbps")
+                        spd_age = time.time() - (ent.get("at") or 0)
+                    if spd is None or spd_age > 300:
+                        fresh_spd = probe_speed(SOCKS_PORT, size_bytes=600000, timeout=7.0)
+                        if fresh_spd is not None:
+                            spd = fresh_spd
+                    remember_working_server(
+                        current_server, gemini=gem.get("ok", False), latency_ms=info.get("latencyMs"),
+                        loc=info.get("loc"), speed_mbps=spd, yt=svc["yt"], x=svc["x"], gpt=svc["gpt"],
+                        claude=svc["claude"], grok=svc["grok"], pplx=svc["pplx"], deepseek=svc["deepseek"]
+                    )
             else:
                 gem = {"ok": False, "blocked": False, "latencyMs": None}
             self.send_json(200, {
@@ -3048,6 +3339,14 @@ class CoreHandler(BaseHTTPRequestHandler):
                 "active": info["ok"],
                 "exitCountry": info.get("loc"),
                 "latencyMs": info.get("latencyMs"),
+                "speedMbps": spd,
+                "ytOk": svc["yt"],
+                "xOk": svc["x"],
+                "gptOk": svc["gpt"],
+                "claudeOk": svc.get("claude", False),
+                "grokOk": svc.get("grok", False),
+                "pplxOk": svc.get("pplx", False),
+                "deepseekOk": svc.get("deepseek", False),
                 "geminiOk": gem.get("ok", False),
                 "geminiBlocked": gem.get("blocked", False),
                 "lockedCountry": locked_country,
@@ -3244,6 +3543,36 @@ class CoreHandler(BaseHTTPRequestHandler):
             finally:
                 watchdog_paused = False
 
+        elif path == "/select_country":
+            iso = str(data.get("iso") or "").strip().upper()
+            if not iso or len(iso) != 2:
+                self.send_json(400, {"success": False, "error": "Invalid country code"})
+                return
+            watchdog_paused = True
+            try:
+                candidate = recover_working_server(exclude_ids=set(), preferred_iso=iso, gemini=False, target_main=True)
+                if candidate:
+                    with working_servers_lock:
+                        meta = working_servers.get(candidate.get("raw"), {})
+                    self.send_json(200, {
+                        "success": True,
+                        "server": candidate,
+                        "activeServer": current_server,
+                        "lockedCountry": locked_country,
+                        "exitCountry": last_exit_country,
+                        "speedMbps": meta.get("speedMbps"),
+                        "latencyMs": meta.get("latencyMs"),
+                        "ytOk": meta.get("yt"),
+                        "xOk": meta.get("x"),
+                        "gptOk": meta.get("gpt"),
+                        "geminiOk": meta.get("gemini"),
+                        "countryMismatch": bool(locked_country and last_exit_country and locked_country != last_exit_country)
+                    })
+                else:
+                    self.send_json(200, {"success": False, "error": f"В стране {iso} нет рабочих узлов"})
+            finally:
+                watchdog_paused = False
+
         elif path == "/sync_servers":
             srvs = data.get("servers", [])
             replace_pool = bool(data.get("replace"))
@@ -3290,8 +3619,14 @@ class CoreHandler(BaseHTTPRequestHandler):
                         if sid:
                             seen_ids.add(sid)
                 with server_pool_lock:
+                    old_raws = {s.get("raw") for s in server_pool if s.get("raw")}
                     server_pool = merged
                 _atomic_write_json(SERVERS_CACHE_FILE, merged)
+                if seen_raw != old_raws and merged:
+                    with country_check_lock:
+                        busy = country_check_state.get("state") == "running"
+                    if not busy:
+                        threading.Thread(target=run_country_check, daemon=True).start()
                 self.send_json(200, {"success": True, "count": len(merged)})
             else:
                 self.send_json(400, {"success": False, "error": "Invalid servers list"})
@@ -3351,9 +3686,18 @@ class CoreHandler(BaseHTTPRequestHandler):
         elif path == "/auto_main":
             watchdog_paused = True
             try:
-                candidate = recover_working_server()
+                candidate = recover_working_server(force_reselect=True)
                 if candidate:
-                    self.send_json(200, {"success": True, "server": candidate, "activeServer": current_server, "exitCountry": last_exit_country})
+                    with working_servers_lock:
+                        meta = working_servers.get(candidate.get("raw"), {})
+                    self.send_json(200, {
+                        "success": True,
+                        "server": candidate,
+                        "activeServer": current_server,
+                        "exitCountry": last_exit_country,
+                        "speedMbps": meta.get("speedMbps"),
+                        "latencyMs": meta.get("latencyMs")
+                    })
                 else:
                     self.send_json(200, {"success": False, "error": "Не найден узел с реальным трафиком"})
             finally:
@@ -3433,7 +3777,7 @@ class CoreHandler(BaseHTTPRequestHandler):
                 sni = (s.get("sni") or "").lower()
                 penalty = 0
                 if proto in ("hy2", "hysteria2"):
-                    penalty += 2000
+                    penalty += 80
                 if "обход" in name:
                     penalty += 150
                 if lat < 10 and not ("russia" in name or "🇷🇺" in name or ".ru" in sni):
@@ -3443,13 +3787,29 @@ class CoreHandler(BaseHTTPRequestHandler):
                 return lat + penalty
 
             raw_results.sort(key=score_node)
-            selectable = [item for item in raw_results if (item[2].get("proto") or "").lower() not in ("hy2", "hysteria2")] or raw_results
+            selectable = raw_results
             min_id = selectable[0][0] if selectable else None
             min_lat = results.get(min_id) if min_id else None
+
+            with working_servers_lock:
+                ws_meta = {}
+                for s in servers:
+                    ent = working_servers.get(s.get("raw"))
+                    if ent:
+                        ws_meta[s.get("id")] = {
+                            "speedMbps": ent.get("speedMbps"),
+                            "latencyMs": ent.get("latencyMs"),
+                            "loc": ent.get("loc"),
+                            "gemini": ent.get("gemini"),
+                            "yt": ent.get("yt"),
+                            "x": ent.get("x"),
+                            "gpt": ent.get("gpt")
+                        }
 
             self.send_json(200, {
                 "success": True,
                 "results": results,
+                "workingMeta": ws_meta,
                 "minPingId": min_id,
                 "minLatency": min_lat
             })

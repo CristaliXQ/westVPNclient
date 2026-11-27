@@ -467,15 +467,15 @@ function ffHttp(port, timeoutSec) {
 
 function ffMainChain(st) {
   if (st.httpFallback !== false && st.httpPort) {
-    return [ffSocks(st.proxyPort, 4), ffHttp(st.httpPort, 4), null];
+    return [ffSocks(st.proxyPort, 6), ffHttp(st.httpPort, 5), null];
   }
-  return [ffSocks(st.proxyPort, 4), null];
+  return [ffSocks(st.proxyPort, 6), null];
 }
 
 function ffUsChain(st) {
   if (!st.usPort || st.usPort === st.proxyPort) return ffMainChain(st);
-  const chain = [ffSocks(st.usPort, 3), ffSocks(st.proxyPort, 4)];
-  if (st.httpFallback !== false && st.httpPort) chain.push(ffHttp(st.httpPort, 4));
+  const chain = [ffSocks(st.usPort, 4), ffSocks(st.proxyPort, 6)];
+  if (st.httpFallback !== false && st.httpPort) chain.push(ffHttp(st.httpPort, 5));
   chain.push(null);
   return chain;
 }
@@ -938,7 +938,7 @@ async function autoRefreshSubscriptionIfNeeded(force = false) {
     if (!cfg.subscriptionUrl) return;
     const ageMs = Date.now() - (cfg.lastUpdated || 0);
     const hasMany = Array.isArray(cfg.servers) && cfg.servers.length >= 30;
-    if (!force && hasMany && ageMs < 6 * 3600 * 1000) return;
+    if (!force && hasMany && ageMs < 45 * 60 * 1000) return;
     const res = await fetchSubscriptionWithFallback(cfg.subscriptionUrl);
     if (!res) return;
     cfg.subscriptionUrl = res.url;
@@ -988,7 +988,7 @@ setInterval(checkServiceHealthAndSync, 10000);
 if (extApi && extApi.alarms) {
   try {
     extApi.alarms.create("west_service_sync", { periodInMinutes: 0.25 });
-    extApi.alarms.create("west_sub_refresh", { periodInMinutes: 360 });
+    extApi.alarms.create("west_sub_refresh", { periodInMinutes: 45 });
     extApi.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === "west_service_sync") {
         checkServiceHealthAndSync();
@@ -1366,6 +1366,37 @@ if (extApi && extApi.runtime) extApi.runtime.onMessage.addListener((message, sen
         sendResponse({ success: true, enabled: cfg.geminiUsRouting, serverId: usSrv });
       } catch(err) {
         sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "SELECT_COUNTRY") {
+    (async () => {
+      lastManualSelectAt = Date.now();
+      const iso = String(message.iso || "").trim().toUpperCase();
+      if (!iso) {
+        sendResponse({ success: false, error: "Страна не указана" });
+        return;
+      }
+      try {
+        const res = await fetch("http://127.0.0.1:10850/select_country", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ iso })
+        });
+        const result = await res.json();
+        if (result.success && result.server) {
+          const data = await storageGet("config");
+          const cfg = data.config || DEFAULT_CONFIG;
+          cfg.activeServerId = result.server.id;
+          cfg.activeServer = result.server;
+          await storageSet({ config: cfg });
+          await applyProxySettings();
+        }
+        sendResponse(result);
+      } catch (e) {
+        sendResponse({ success: false, error: e.message });
       }
     })();
     return true;

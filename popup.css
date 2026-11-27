@@ -140,6 +140,10 @@ input::placeholder, textarea::placeholder { color: var(--dim); opacity: 1; }
 }
 .country-chip:hover { color: var(--text); background: var(--surface-hover); border-color: var(--line); }
 .country-chip.active { color: #e2ddff; background: var(--accent-soft); border-color: rgba(139, 124, 246, .35); }
+.chip-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; background: var(--dim); }
+.chip-dot.ok { background: var(--ok); }
+.chip-dot.warn { background: var(--warn); }
+.chip-dot.err { background: var(--err); }
 .chip-ping { color: var(--dim); font-size: 9px; font-weight: 400; }
 .country-chip.active .chip-ping { color: #b7abf8; }
 
@@ -173,6 +177,8 @@ input::placeholder, textarea::placeholder { color: var(--dim); opacity: 1; }
 .ping-pill.medium { color: var(--muted); }
 .ping-pill.slow { color: var(--err); }
 .ping-pill.none { color: var(--dim); }
+.speed-pill { color: var(--ok); font: 9px var(--mono); flex-shrink: 0; }
+.speed-pill.slow { color: var(--warn); }
 .active-chip { display: inline-flex; color: #b9afff; }
 .active-chip svg { width: 13px; height: 13px; }
 .proto-badge { color: var(--dim); font-size: 9px; font-family: var(--mono); }
